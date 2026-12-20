@@ -152,7 +152,10 @@ cv.addEventListener('click',e=>{
   const p=toDesign(e);
   if(!G.started){ reset(); G.started=true; G.cropGuide=true; initAudio(); return; }
   if(G.cropGuide){ G.cropGuide=false; return; }
-  if(G.ended){ reset(); G.started=true; return; }
+  if(G.ended){ if(!G.endWhy){ G.endWhy=true; return; } reset(); G.started=true; return; }
+  if(setupActive() && !G.cropGuide && !hitUI(p.x,p.y) && !sliderAt(p.x,p.y) && (p.y>DH || p.y>SHEET.y+SHEET.h+40)){
+    // phone: a tap below the crop sheets, or on the lower letterbox, also presses "Start the two years"
+    if(mixTotal()>0 && plantByMix()>0) endPlantingDay(); return; }
   if(G.yearSummary){ const h0=hitUI(p.x,p.y); if(h0){h0.fn(); return;} G.yearSummary=null; G.paused=false; return; }
   if(G.explain){ closeExplain(); return; }
   const h=hitUI(p.x,p.y); if(h){ h.fn(); return; }
@@ -162,7 +165,7 @@ window.addEventListener('keydown',e=>{
   const k=e.key.toLowerCase();
   if(!G.started){reset();G.started=true;G.cropGuide=true;initAudio();return;}
   if(G.cropGuide){G.cropGuide=false;return;}
-  if(G.ended&&k==='enter'){reset();G.started=true;return;}
+  if(G.ended){ if(!G.endWhy){G.endWhy=true;return;} if(k==='enter'){reset();G.started=true;} return;}
   if(G.explain){ if(k==='enter'||k===' '){closeExplain(); e.preventDefault();} return; }
   if(k===' '){G.paused=!G.paused;e.preventDefault();}
   if(k==='f'){G.speed=G.speed===1?2:G.speed===2?4:1;}
@@ -1119,7 +1122,7 @@ function drawSheet(x,y,title,sub,editable,shares){
   ctx.textAlign='center'; ctx.fillStyle='#9be07a'; ctx.font='bold 26px "Trebuchet MS",sans-serif'; ctx.fillText('100%',x+w-85,ty);
 }
 function drawSetup(){
-  sliderHits.length=0;
+  sliderHits.length=0; uiHits.length=0;
   ctx.fillStyle='rgba(6,10,14,0.62)'; ctx.fillRect(-400,-400,DW+800,DH+800);
   ctx.textAlign='center'; ctx.textBaseline='middle';
   ctx.fillStyle='#ffe9b0'; ctx.font='bold 38px Georgia, serif'; ctx.fillText('Choose your crops: your ZOX farm against a standard farm',DW/2,62);
@@ -1134,7 +1137,10 @@ function drawSetup(){
   const bw=360,bh=62,bx=DW/2-bw/2,by=SHEET.y+SHEET.h+52;
   rr(bx,by,bw,bh,31); ctx.fillStyle=total>0?'rgba(130,175,60,0.97)':'rgba(70,80,60,0.9)'; ctx.fill();
   ctx.fillStyle='#fff'; ctx.font='bold 26px "Trebuchet MS",sans-serif'; ctx.fillText('Start the two years',bx+bw/2,by+bh/2+1);
-  if(total>0) uiHits.push({x:bx,y:by,w:bw,h:bh,fn:()=>{ if(plantByMix()>0) endPlantingDay(); }});
+  if(total>0){ // on a phone the button is small, so its tap area is at least 48 CSS px tall and wider than the drawing
+    const padY=Math.max(0,(48/S-bh)/2), padX=Math.max(0,(48/S-bh)/2)+40;
+    const top=Math.max(by-padY, SHEET.y+SHEET.h+44);
+    uiHits.push({x:bx-padX,y:top,w:bw+2*padX,h:bh+(by-top)+padY,fn:()=>{ if(plantByMix()>0) endPlantingDay(); }}); }
 }
 function coverPct(){ let cover=0; for(const p of G.plots) if(p.residue>15||(p.crop&&p.crop.g>0.3))cover++; return cover/G.plots.length*100; }
 const EXPENSE_RED='#ff6b6b';
@@ -1333,15 +1339,15 @@ function drawCropGuide(){
     ctx.textAlign='left'; ctx.fillStyle='#ffe9b0'; ctx.font='bold 26px Georgia, serif'; ctx.fillText(c[1],cx+48,cy+30);
     ctx.fillStyle='rgba(255,255,255,0.8)'; ctx.font='17px "Trebuchet MS",sans-serif'; ctx.fillText(c[2],cx+48,cy+60);
     ctx.fillStyle='#cfe8a0'; ctx.font='bold 18px "Trebuchet MS",sans-serif'; ctx.fillText('Benefits',cx+20,cy+92);
-    ctx.fillStyle='#fff'; ctx.font='18px "Trebuchet MS",sans-serif'; wrapText(c[3],cx+120,cy+92,colW-140,23);
+    ctx.fillStyle='#fff'; ctx.font='18px "Trebuchet MS",sans-serif'; wrapTextDraw(c[3],cx+120,cy+92,colW-140,23);
     ctx.fillStyle='#ff9a7a'; ctx.font='bold 18px "Trebuchet MS",sans-serif'; ctx.fillText('Disadvantages',cx+20,cy+142);
-    ctx.fillStyle='#fff'; ctx.font='18px "Trebuchet MS",sans-serif'; wrapText(c[4],cx+160,cy+142,colW-180,23);
+    ctx.fillStyle='#fff'; ctx.font='18px "Trebuchet MS",sans-serif'; wrapTextDraw(c[4],cx+160,cy+142,colW-180,23);
   });
   const pulse=0.7+0.3*Math.sin(animT*3);
   rr(DW/2-190,y+h-64,380,50,25); ctx.fillStyle='rgba(130,175,60,'+pulse+')'; ctx.fill();
   ctx.textAlign='center'; ctx.fillStyle='#fff'; ctx.font='bold 24px "Trebuchet MS",sans-serif'; ctx.fillText('Choose your crops',DW/2,y+h-39);
 }
-function wrapText(text,x,y,maxW,lh){
+function wrapTextDraw(text,x,y,maxW,lh){
   const words=text.split(' '); let line='', n=0;
   for(const wd of words){ const t=line?line+' '+wd:wd; if(ctx.measureText(t).width>maxW && line){ ctx.fillText(line,x,y+n*lh); line=wd; n++; } else line=t; }
   if(line) ctx.fillText(line,x,y+n*lh);
@@ -1353,7 +1359,39 @@ function finalScore(){
   const score=Math.round(soil*4 + cover/G.plots.length*150 + G.stats.harvests*6 + G.stats.powerSold*0.8 + flock*1.5 + G.money*0.1 + G.carbon*10 - G.stats.tilled*25);
   return {score,soil,cover:cover/G.plots.length*100,flock};
 }
+function drawEndWhy(){
+  ctx.fillStyle='rgba(6,10,14,0.62)'; ctx.fillRect(-400,-400,DW+800,DH+800);
+  const w=1240,h=800,x=(DW-w)/2,y=(DH-h)/2; panel(x,y,w,h,22,0.9);
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle='#ffe9b0'; ctx.font='bold 52px Georgia, serif'; ctx.fillText('Why farm the regenerative way?',DW/2,y+70);
+  const zox=Math.floor(G.money), std=Math.floor(G.std.money), diff=zox-std;
+  // the game's own final comparison
+  const bw=500, bh=150, gap=40, bx=DW/2-bw-gap/2, by=y+120;
+  const box=(x0,title,val,col)=>{ rr(x0,by,bw,bh,18); ctx.fillStyle='rgba(255,255,255,0.07)'; ctx.fill();
+    ctx.fillStyle=col; ctx.font='bold 30px "Trebuchet MS",sans-serif'; ctx.fillText(title,x0+bw/2,by+42);
+    ctx.font='bold 62px Georgia, serif'; ctx.fillText(moneyText(val),x0+bw/2,by+104); };
+  box(bx,'Your ZOX farm',zox,'#cfe8a0');
+  box(bx+bw+gap,'Standard farm',std,'#e6c98a');
+  ctx.fillStyle='#fff'; ctx.font='30px "Trebuchet MS",sans-serif';
+  let cmp;
+  if(diff>0) cmp='After two years, the ZOX farm has '+moneyText(diff)+' more than the standard farm.';
+  else if(diff<0) cmp='After two years, the ZOX farm has '+moneyText(-diff)+' less than the standard farm.';
+  else cmp='After two years, both farms have the same money.';
+  ctx.fillText(cmp,DW/2,by+bh+48);
+  ctx.fillStyle='rgba(255,255,255,0.7)'; ctx.font='18px "Trebuchet MS",sans-serif';
+  ctx.fillText('Money at the end of the two years, from this game.',DW/2,by+bh+84);
+  ctx.strokeStyle='rgba(255,240,210,0.3)'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(x+120,y+440); ctx.lineTo(x+w-120,y+440); ctx.stroke();
+  ctx.fillStyle='#fff'; ctx.font='32px Georgia, serif';
+  const msg=['Regenerative farming heals the earth, sequesters carbon, and provides',
+             'fruits and vegetables up to six times more nutritious than traditional farming.'];
+  msg.forEach((l,k)=>ctx.fillText(l,DW/2,y+500+k*46));
+  ctx.fillStyle='#ffe27a'; ctx.font='bold 46px Georgia, serif';
+  ctx.fillText("AND THAT'S WHY WE EAT FOOD\u2026 for the nutrition!",DW/2,y+640);
+  ctx.fillStyle='#ffe9b0'; ctx.font='22px "Trebuchet MS",sans-serif'; ctx.fillText('Click to farm again',DW/2,y+h-40);
+}
 function drawEnd(){
+  if(G.endWhy){ drawEndWhy(); return; }
   ctx.fillStyle='rgba(6,10,14,0.55)'; ctx.fillRect(-400,-400,DW+800,DH+800);
   const r=finalScore(); const w=900,h=770,x=(DW-w)/2,y=(DH-h)/2; panel(x,y,w,h,22,0.82);
   ctx.textAlign='center'; ctx.textBaseline='middle';
@@ -1365,7 +1403,7 @@ function drawEnd(){
   const L=['Harvests: '+G.stats.harvests+'    Solar power sold: '+Math.round(G.stats.powerSold)+' kWh    Residue eaten by animals: '+Math.round(G.stats.grazedTotal),
            'Carbon credit income: $'+Math.round(G.carbonMoney)];
   L.forEach((l,k)=>ctx.fillText(l,DW/2,y+640+k*28));
-  ctx.fillStyle='#ffe9b0'; ctx.font='16px "Trebuchet MS",sans-serif'; ctx.fillText('Click to farm again',DW/2,y+h-26);
+  ctx.fillStyle='#ffe9b0'; ctx.font='16px "Trebuchet MS",sans-serif'; ctx.fillText('Click to continue',DW/2,y+h-26);
 }
 function drawHelp(){}
 
@@ -1416,6 +1454,35 @@ function render(dt){
   if(G.ended) drawEnd();
   drawYearSummary();
   drawExplain();
+  drawRotateHint();
+}
+function portraitPhone(){ return VH>VW*1.15 && OY>60; }
+function drawRotateHint(){
+  if(!portraitPhone()) return;
+  const top=OY+DH*S, bottom=VH-top;
+  ctx.save(); ctx.setTransform(DPR,0,0,DPR,0,0);
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  const cx=VW/2;
+  // phone icon turning sideways
+  const iy=top+Math.min(70,bottom*0.22);
+  ctx.save(); ctx.translate(cx,iy); ctx.rotate(-0.35);
+  rr(-17,-30,34,60,7); ctx.lineWidth=3; ctx.strokeStyle='#ffe9b0'; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-6,23); ctx.lineTo(6,23); ctx.stroke(); ctx.restore();
+  ctx.fillStyle='#ffe9b0'; ctx.font='bold 22px Georgia, serif';
+  ctx.fillText('Turn your phone sideways',cx,iy+58);
+  ctx.fillStyle='#fff'; ctx.font='17px "Trebuchet MS",sans-serif';
+  ctx.fillText('The farm is easier to see and read',cx,iy+86);
+  ctx.fillText('in landscape.',cx,iy+108);
+  ctx.fillStyle='rgba(255,255,255,0.8)'; ctx.font='15px "Trebuchet MS",sans-serif';
+  let hint='';
+  if(!G.started) hint='Tap anywhere to continue';
+  else if(G.cropGuide) hint='Tap anywhere to choose your crops';
+  else if(G.plantingDay && !G.ended) hint='Tap "Start the two years" to begin';
+  else if(G.explain) hint='Tap anywhere to continue';
+  else if(G.ended) hint=G.endWhy?'Tap anywhere to farm again':'Tap anywhere to continue';
+  else if(G.yearSummary) hint='Tap anywhere to continue';
+  if(hint) ctx.fillText(hint,cx,iy+140);
+  ctx.restore();
 }
 function drawFence(t){
   const nf=0.45+0.55*daylight(t);
