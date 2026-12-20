@@ -161,6 +161,7 @@ cv.addEventListener('click',e=>{
     if(mixTotal()>0 && plantByMix()>0) endPlantingDay(); return; }
   if(G.yearSummary){ const h0=hitUI(p.x,p.y); if(h0){h0.fn(); return;} G.yearSummary=null; G.paused=false; return; }
   if(G.explain){ closeExplain(); return; }
+  if(G.edu){ closeEdu(); return; }
   const h=hitUI(p.x,p.y); if(h){ h.fn(); return; }
 });
 cv.addEventListener('contextmenu',e=>{e.preventDefault();});
@@ -170,6 +171,7 @@ window.addEventListener('keydown',e=>{
   if(G.cropGuide){G.cropGuide=false;return;}
   if(G.ended){ if(!G.endWhy){G.endWhy=true;return;} if(k==='enter'){reset();G.started=true;} return;}
   if(G.explain){ if(k==='enter'||k===' '){closeExplain(); e.preventDefault();} return; }
+  if(G.edu){ if(k==='enter'||k===' '){closeEdu(); e.preventDefault();} return; }
   if(k===' '){G.paused=!G.paused;e.preventDefault();}
   if(k==='f'){G.speed=G.speed===1?2:G.speed===2?4:1;}
   if(k==='m'){toggleMute();}
@@ -909,7 +911,7 @@ const EXPLAIN={
 function queueExplain(id){ if(!G.started) return; G.explainSeen=G.explainSeen||{}; G.explainQueue=G.explainQueue||[];
   if(G.explainSeen[id]) return; G.explainSeen[id]=true; G.explainQueue.push(id); }
 function arrivalMsgShowing(){ const m=G.msg[0]; return !!(m && G.animalLog.length && m.t===G.animalLog[G.animalLog.length-1].msg); }
-function explainHolding(){ return !!(G.explain || (G.explainQueue && G.explainQueue.length)); }
+function explainHolding(){ return !!(G.explain || (G.explainQueue && G.explainQueue.length) || G.edu || (G.eduQueue && G.eduQueue.length)); }
 function updateExplain(dt){
   if(G.explain || !G.explainQueue || !G.explainQueue.length) return;
   if(G.yearSummary || G.ended || G.plantingDay) return;
@@ -940,6 +942,408 @@ function drawExplain(){
   lines.forEach((l,k)=>ctx.fillText(l,x+w/2,y+110+k*34));
   ctx.fillStyle='#ffe9b0'; ctx.font='17px "Trebuchet MS",sans-serif'; ctx.fillText('Click or press Enter to continue',x+w/2,y+h-36);
   ctx.restore();
+}
+
+
+// ---------- educational pop-ups: regenerative farming, one idea each, each shown once ----------
+const EDU={
+  notill:{kicker:'No-till', art:'notill', title:'Leave the ground unbroken', lines:[
+    'A plow turns the soil over and tears apart the roots and tiny channels that hold it together.',
+    'The ZOX farm does not plow. Seed is sown straight into the stubble, and the living roots stay in place.',
+    'Undisturbed soil keeps its structure, like a house that is never knocked down.']},
+  living:{kicker:'Living soil', art:'living', title:'The soil is alive', lines:[
+    'A handful of healthy soil is a busy neighborhood of microbes, worms, and roots.',
+    'They feed on old leaves and roots, and turn them into food the next crop can use.',
+    'Care for the life in the soil, and the soil will care for your crops.']},
+  cover:{kicker:'Cover crops', art:'cover', title:'Crops that give back', lines:[
+    'Clover and winter rye are never sold, yet the ZOX farm plants them on purpose.',
+    'Between the cash crops they blanket the ground, protect it, and feed the life below.',
+    'A crop that is never sold can still be one of the most valuable on the farm.']},
+  water:{kicker:'Water', art:'water', title:'Soil that drinks the rain', lines:[
+    'Covered, living soil soaks up rain like a sponge and holds it for dry days.',
+    'Bare, plowed ground lets the rain run off and carry the good topsoil away.',
+    'Keep the soil covered and rooted, and the rain stays where the crops need it.']},
+  animals:{kicker:'Animals on the land', art:'animals', title:'Partners on four legs, and two', lines:[
+    'After the harvest, hens and sheep come to graze the spent crops.',
+    'Their manure is free fertilizer, spread across the field as they wander.',
+    'Their animal owner pays the farm while they eat, and their eggs and wool bring in more income.']},
+  inputs:{kicker:'Fewer bought inputs', art:'inputs', title:'Less to buy, more to keep', lines:[
+    'The standard farm buys fertilizer, nitrogen, and pesticides, season after season.',
+    'The ZOX farm leans on its cover crops, its stubble, and its animals instead.',
+    'Every dollar not spent on a bag or a bottle stays with the farm.']},
+  carbon:{kicker:'Carbon sequestration', art:'carbon', title:'Carbon, tucked into the earth', lines:[
+    'Plants take carbon from the air and send it down through their roots into the soil.',
+    'Undisturbed soil holds on to that carbon, and growing crops keep adding more.',
+    'On the ZOX farm, the carbon stored this way earns carbon credits.']},
+  profit:{kicker:'Profit', art:'profit', title:'Good for the land, good for the books', lines:[]},
+  nutrition:{kicker:'Nutrition', art:'nutrition', title:'We eat food for the nutrition', lines:[
+    'Regenerative farming heals the earth and sequesters carbon.',
+    'It provides fruits and vegetables up to six times more nutritious than traditional farming.',
+    "AND THAT'S WHY WE EAT FOOD\u2026 for the nutrition!"]},
+};
+const EDU_ORDER=['notill','living','cover','water','animals','inputs','carbon','profit','nutrition'];
+// season index (0 = Spring, Year 1 ... 7 = Winter, Year 2), and earliest day within that season
+const EDU_SCHED={notill:[0,1], living:[1,0], cover:[2,0], water:[3,1], animals:[4,1], inputs:[5,0], carbon:[6,0], profit:[7,0], nutrition:[7,2]};
+function profitLines(){
+  const zox=Math.floor(G.money), std=Math.floor(G.std.money), diff=zox-std;
+  const l1=diff>0 ? 'In this game, your ZOX farm is now '+moneyText(diff)+' ahead of the standard farm.'
+          : diff<0 ? 'In this game, your ZOX farm is now '+moneyText(-diff)+' behind the standard farm.'
+          : 'In this game, both farms now have the same money.';
+  return [l1,
+    'The ZOX farm earns from its harvests, its solar panels, its animals, and its carbon credits.',
+    'It pays for seed, but its fertilizer comes free from the animals. Farming that heals the land can also pay.'];
+}
+function scheduleEdu(){
+  G.eduSeen=G.eduSeen||{}; G.eduQueue=G.eduQueue||[];
+  for(const id of EDU_ORDER){
+    if(G.eduSeen[id] || G.eduQueue.includes(id)) continue;
+    const [sc,day]=EDU_SCHED[id];
+    if(G.seasonCount>sc || (G.seasonCount===sc && seasonDayClock>=day)){ G.eduSeen[id]=true; G.eduQueue.push(id); }
+  }
+}
+function eduHolding(){ return !!(G.edu || (G.eduQueue && G.eduQueue.length)); }
+function updateEdu(){
+  if(!G.started || G.ended || G.plantingDay || G.yearSummary) return;
+  scheduleEdu();
+  if(G.edu || !G.eduQueue.length) return;
+  if(G.explain || (G.explainQueue && G.explainQueue.length)) return;   // the explanation pop-ups go first
+  if(arrivalMsgShowing()){ // let the animal arrival message finish first (the game is held, so age the message here)
+    for(const m of G.msg) m.life-=1/60; G.msg=G.msg.filter(m=>m.life>0);
+    if(arrivalMsgShowing()) return;
+  }
+  G.edu=G.eduQueue.shift(); G.eduT=animT;
+}
+function closeEdu(){ G.edu=null; }
+function eduHoldingAll(){ return eduHolding(); }
+
+function eduWrap(text,maxW){ return wrapText(text,maxW); }
+function drawEdu(){
+  if(!G.edu || !G.started || G.ended) return;
+  const e=EDU[G.edu];
+  const lines = G.edu==='profit' ? profitLines() : e.lines;
+  const t=clamp((animT-(G.eduT||0))/0.55,0,1);
+  const ease=1-Math.pow(1-t,3);
+  const portrait = VH>VW;
+  ctx.save();
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  // dim the farm with a warm dusk
+  ctx.fillStyle='rgba(18,12,8,'+(0.55*ease)+')'; ctx.fillRect(0,0,VW,VH);
+
+  // card geometry in CSS pixels
+  let cw, ch;
+  if(portrait){ cw=Math.min(VW-24, 560); ch=Math.min(VH-24, 760); }
+  else { cw=Math.min(VW*0.86, 1180); ch=Math.min(VH*0.86, 660); }
+  const cx=(VW-cw)/2, cy=(VH-ch)/2 + (1-ease)*34;
+  ctx.globalAlpha=ease;
+
+  // card: parchment over deep earth, gold rim, soft shadow
+  ctx.save();
+  ctx.shadowColor='rgba(0,0,0,0.55)'; ctx.shadowBlur=Math.max(18,cw*0.04); ctx.shadowOffsetY=12;
+  rr(cx,cy,cw,ch,26); ctx.fillStyle='#f6ecd6'; ctx.fill();
+  ctx.restore();
+  ctx.save(); rr(cx,cy,cw,ch,26); ctx.clip();
+  const pg=ctx.createLinearGradient(0,cy,0,cy+ch);
+  pg.addColorStop(0,'#fbf4e4'); pg.addColorStop(0.62,'#f5e9cf'); pg.addColorStop(1,'#ecd9b4');
+  ctx.fillStyle=pg; ctx.fillRect(cx,cy,cw,ch);
+  // subtle paper grain
+  ctx.fillStyle='rgba(120,80,40,0.045)';
+  for(let k=0;k<160;k++){ const gx=cx+hash(k,3)*cw, gy=cy+hash(k,7)*ch; ctx.fillRect(gx,gy,1.6,1.6); }
+
+  let ax, ay, aw, ah, tx, ty, tw, th;
+  if(portrait){
+    aw=cw; ah=Math.round(ch*0.40); ax=cx; ay=cy;
+    tx=cx+cw*0.08; tw=cw*0.84; ty=ay+ah+ch*0.035; th=cy+ch-ty;
+  } else {
+    aw=Math.round(cw*0.40); ah=ch; ax=cx; ay=cy;
+    tx=ax+aw+cw*0.045; tw=cx+cw-cw*0.05-tx; ty=cy+ch*0.08; th=ch*0.9;
+  }
+  drawEduArt(e.art, ax, ay, aw, ah, portrait);
+  drawEduText(e, lines, tx, ty, tw, th, portrait, cw, ch, cx, cy);
+  ctx.restore();
+  // gold rim
+  rr(cx+1.5,cy+1.5,cw-3,ch-3,25); ctx.strokeStyle='rgba(184,138,52,0.85)'; ctx.lineWidth=3; ctx.stroke();
+  rr(cx+7,cy+7,cw-14,ch-14,20); ctx.strokeStyle='rgba(214,176,96,0.45)'; ctx.lineWidth=1.2; ctx.stroke();
+  ctx.restore();
+}
+function drawEduText(e, lines, tx, ty, tw, th, portrait, cw, ch, cx, cy){
+  const idx=EDU_ORDER.indexOf(G.edu)+1;
+  const base=Math.min(cw, ch*1.6);
+  let titlePx = portrait ? Math.max(24, Math.min(38, cw*0.075)) : Math.max(24, Math.min(46, cw*0.040));
+  let bodyPx  = portrait ? Math.max(16, Math.min(23, cw*0.046)) : Math.max(15, Math.min(25, cw*0.0225));
+  const kickPx = Math.max(12, Math.round(bodyPx*0.72));
+  ctx.textAlign=portrait?'center':'left'; ctx.textBaseline='middle';
+  const anchor = portrait ? tx+tw/2 : tx;
+  let y=ty;
+  // kicker
+  ctx.font='bold '+kickPx+'px "Trebuchet MS",sans-serif';
+  const kick=(e.kicker+'   \u00b7   Lesson '+idx+' of '+EDU_ORDER.length).toUpperCase();
+  ctx.fillStyle='#9a6a1e';
+  if(portrait){ ctx.fillText(kick,anchor,y+kickPx*0.6); }
+  else { ctx.fillText(kick,anchor,y+kickPx*0.6); }
+  y+=kickPx*1.9;
+  // title, wrapped, shrink if needed
+  let tl;
+  for(;;){ ctx.font='bold '+titlePx+'px Georgia, serif'; tl=eduWrap(e.title,tw); if(tl.length<=2 || titlePx<=20) break; titlePx-=1; }
+  ctx.fillStyle='#3b2a16';
+  for(const l of tl){ ctx.fillText(l,anchor,y+titlePx*0.62); y+=titlePx*1.18; }
+  // gold rule with a leaf
+  y+=titlePx*0.25;
+  ctx.strokeStyle='rgba(184,138,52,0.7)'; ctx.lineWidth=1.5;
+  ctx.beginPath();
+  if(portrait){ ctx.moveTo(anchor-tw*0.3,y); ctx.lineTo(anchor-12,y); ctx.moveTo(anchor+12,y); ctx.lineTo(anchor+tw*0.3,y); }
+  else { ctx.moveTo(anchor,y); ctx.lineTo(anchor+tw*0.34,y); }
+  ctx.stroke();
+  ctx.fillStyle='#6f9a3a';
+  const lx=portrait?anchor:anchor+tw*0.34+12;
+  ctx.beginPath(); ctx.ellipse(lx,y,8,4,portrait?0:-0.5,0,6.29); ctx.fill();
+  y+=bodyPx*1.3;
+  // body
+  const footY = cy+ch - (portrait? ch*0.05 : ch*0.075);
+  let bl;
+  for(;;){
+    ctx.font=bodyPx+'px "Trebuchet MS",sans-serif';
+    bl=lines.map(l=>eduWrap(l, portrait?tw:tw-bodyPx*1.1));
+    const total=bl.reduce((s,a)=>s+a.length,0)*bodyPx*1.36 + (lines.length-1)*bodyPx*0.62;
+    if(y+total < footY-bodyPx*1.5-bodyPx*1.1 || bodyPx<=13) break;   // leave room for the progress dots
+    bodyPx-=0.5;
+  }
+  lines.forEach((l,k)=>{
+    const wl=bl[k];
+    const emph = G.edu==='nutrition' && k===lines.length-1;
+    ctx.font=(emph?'bold ':'')+bodyPx+'px '+(emph?'Georgia, serif':'"Trebuchet MS",sans-serif');
+    ctx.fillStyle= emph ? '#a8741a' : '#3f3222';
+    // bullet leaf for non-portrait
+    if(!portrait){ ctx.save(); ctx.fillStyle=emph?'#d9a62e':'#7ea347'; ctx.beginPath(); ctx.ellipse(tx+bodyPx*0.35, y+bodyPx*0.66, bodyPx*0.3, bodyPx*0.16, -0.6, 0, 6.29); ctx.fill(); ctx.restore(); }
+    wl.forEach((w,q)=>{ ctx.fillText(w, portrait?anchor:tx+bodyPx*1.1, y+bodyPx*0.66); y+=bodyPx*1.36; });
+    y+=bodyPx*0.62;
+  });
+  // progress dots and continue hint
+  ctx.textAlign='center';
+  const dcx=portrait? cx+cw/2 : tx+tw/2;
+  const dotY=footY-bodyPx*1.5;
+  const showDots = portrait || ch>=420;
+  const n=EDU_ORDER.length, sp=Math.max(12, bodyPx*0.8);
+  for(let k=0;showDots && k<n;k++){ ctx.beginPath(); ctx.arc(dcx+(k-(n-1)/2)*sp, dotY, k===idx-1?bodyPx*0.24:bodyPx*0.15, 0, 6.29);
+    ctx.fillStyle=k===idx-1?'#b88a34': k<idx-1?'#c9b48a':'rgba(150,120,70,0.35)'; ctx.fill(); }
+  const pulse=0.75+0.25*Math.sin(animT*3);
+  ctx.fillStyle='rgba(110,74,24,'+pulse+')'; ctx.font='bold '+Math.max(13,bodyPx*0.8)+'px "Trebuchet MS",sans-serif';
+  ctx.fillText('Tap anywhere to continue', dcx, footY);
+}
+
+// ---------- illustrations, drawn in a local 400 x 400 box (landscape) or 400 x 300 (portrait) ----------
+function eduLeaf(x,y,len,ang,col){ ctx.save(); ctx.translate(x,y); ctx.rotate(ang); ctx.fillStyle=col;
+  ctx.beginPath(); ctx.moveTo(0,0); ctx.quadraticCurveTo(len*0.5,-len*0.38,len,0); ctx.quadraticCurveTo(len*0.5,len*0.38,0,0); ctx.fill(); ctx.restore(); }
+function eduWorm(x,y,s,ph){ ctx.save(); ctx.translate(x,y); ctx.scale(s,s); ctx.strokeStyle='#d98a7a'; ctx.lineWidth=5; ctx.lineCap='round';
+  ctx.beginPath(); for(let k=0;k<=20;k++){ const px=k*2.2, py=Math.sin(k*0.55+ph)*4; k?ctx.lineTo(px,py):ctx.moveTo(px,py);} ctx.stroke();
+  ctx.strokeStyle='rgba(150,70,60,0.5)'; ctx.lineWidth=1; for(let k=3;k<19;k+=3){ const px=k*2.2, py=Math.sin(k*0.55+ph)*4; ctx.beginPath(); ctx.moveTo(px,py-2.4); ctx.lineTo(px,py+2.4); ctx.stroke(); } ctx.restore(); }
+function eduRoots(x,gy,depth,spread,col,lw){ // branching roots from (x,gy) downward
+  ctx.strokeStyle=col; ctx.lineCap='round';
+  const branch=(bx,by,ang,len,w,d)=>{ if(d>3||len<6) return; const ex=bx+Math.cos(ang)*len, ey=by+Math.sin(ang)*len;
+    ctx.lineWidth=w; ctx.beginPath(); ctx.moveTo(bx,by); ctx.quadraticCurveTo(bx+Math.cos(ang+0.3)*len*0.5, by+Math.sin(ang+0.3)*len*0.5, ex, ey); ctx.stroke();
+    branch(ex,ey,ang-0.45,len*0.66,w*0.62,d+1); branch(ex,ey,ang+0.4,len*0.6,w*0.6,d+1); };
+  branch(x,gy,Math.PI/2,depth*0.42,lw,0);
+  branch(x,gy,Math.PI/2-0.7,depth*0.34,lw*0.7,1); branch(x,gy,Math.PI/2+0.7,depth*0.34,lw*0.7,1);
+}
+function eduSprout(x,gy,h,sway,leaf='#6fae3c',leaf2='#8cc94f'){
+  ctx.strokeStyle='#4f8a2c'; ctx.lineWidth=Math.max(2,h*0.06); ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(x,gy); ctx.quadraticCurveTo(x+sway*0.4,gy-h*0.55,x+sway,gy-h); ctx.stroke();
+  eduLeaf(x+sway*0.6,gy-h*0.62,h*0.55,-2.55,leaf); eduLeaf(x+sway*0.6,gy-h*0.62,h*0.55,-0.6,leaf2);
+  eduLeaf(x+sway,gy-h,h*0.42,-1.9,leaf2);
+}
+function eduHen(x,y,s,dir){ ctx.save(); ctx.translate(x,y); ctx.scale(s*(dir||1),s);
+  ctx.strokeStyle='#c8a040'; ctx.lineWidth=1.6; ctx.beginPath(); ctx.moveTo(-2,6); ctx.lineTo(-3,12); ctx.moveTo(3,6); ctx.lineTo(3,12); ctx.stroke();
+  ctx.fillStyle='#c9703a'; ctx.beginPath(); ctx.ellipse(-1,1,11,7.5,-0.1,0,6.29); ctx.fill();
+  ctx.fillStyle='#a8552a'; ctx.beginPath(); ctx.moveTo(-10,-2); ctx.lineTo(-19,-10); ctx.lineTo(-11,3); ctx.closePath(); ctx.fill();
+  ctx.fillStyle='#d8814a'; ctx.beginPath(); ctx.ellipse(-2,1,6,4,0.2,0,6.29); ctx.fill();
+  ctx.fillStyle='#d47a44'; ctx.beginPath(); ctx.arc(8,-6,4.6,0,6.29); ctx.fill();
+  ctx.fillStyle='#d63a2a'; ctx.beginPath(); ctx.arc(7,-10.5,2,0,6.29); ctx.arc(9.5,-10,1.8,0,6.29); ctx.fill();
+  ctx.fillStyle='#f0b030'; ctx.beginPath(); ctx.moveTo(12,-6); ctx.lineTo(16.5,-4.8); ctx.lineTo(12,-3.6); ctx.closePath(); ctx.fill();
+  ctx.fillStyle='#1a1a1a'; ctx.beginPath(); ctx.arc(9,-6.8,1,0,6.29); ctx.fill(); ctx.restore(); }
+function eduSheep(x,y,s,dir){ ctx.save(); ctx.translate(x,y); ctx.scale(s*(dir||1),s);
+  ctx.fillStyle='#3a3028'; ctx.fillRect(-8,5,2.6,9); ctx.fillRect(-3,5,2.6,9); ctx.fillRect(5,5,2.6,9); ctx.fillRect(9,5,2.6,9);
+  ctx.fillStyle='#f2eee4'; for(const [ox,oy,r] of [[-9,-1,7],[-3,-5,8],[4,-5,8],[10,-1,7],[0,1,8],[-6,3,6],[6,3,6]]){ ctx.beginPath(); ctx.arc(ox,oy,r,0,6.29); ctx.fill(); }
+  ctx.fillStyle='#4a3c30'; ctx.beginPath(); ctx.ellipse(15,-3,5,6.5,0.3,0,6.29); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(11,-7,3.5,2,0.4,0,6.29); ctx.fill();
+  ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(16.5,-4.5,1.1,0,6.29); ctx.fill(); ctx.restore(); }
+function eduSun(x,y,r,glow){ ctx.save();
+  const g=ctx.createRadialGradient(x,y,r*0.4,x,y,r*(glow||3)); g.addColorStop(0,'rgba(255,226,130,0.75)'); g.addColorStop(1,'rgba(255,226,130,0)');
+  ctx.fillStyle=g; ctx.beginPath(); ctx.arc(x,y,r*(glow||3),0,6.29); ctx.fill();
+  const s=ctx.createRadialGradient(x-r*0.3,y-r*0.3,r*0.1,x,y,r); s.addColorStop(0,'#fff6c8'); s.addColorStop(1,'#f6c453');
+  ctx.fillStyle=s; ctx.beginPath(); ctx.arc(x,y,r,0,6.29); ctx.fill(); ctx.restore(); }
+function eduSky(x,y,w,h,gy,kind){
+  const g=ctx.createLinearGradient(0,y,0,gy);
+  if(kind==='dusk'){ g.addColorStop(0,'#3d4f86'); g.addColorStop(0.6,'#c98a6a'); g.addColorStop(1,'#f3c98a'); }
+  else if(kind==='rain'){ g.addColorStop(0,'#5f7488'); g.addColorStop(1,'#b9c6cc'); }
+  else { g.addColorStop(0,'#5aa6dc'); g.addColorStop(0.7,'#a9d6ee'); g.addColorStop(1,'#e8f1e2'); }
+  ctx.fillStyle=g; ctx.fillRect(x,y,w,gy-y);
+}
+function eduSoil(x,gy,w,bottom,opts={}){
+  const layers=[['#6b4526',0],['#553420',0.34],['#3e2517',0.68]];
+  const H=bottom-gy;
+  for(const [c,f] of layers){ ctx.fillStyle=c; ctx.fillRect(x,gy+H*f,w,H*(1-f)+1); }
+  // crumbs
+  for(let k=0;k<70;k++){ const px=x+hash(k,11)*w, py=gy+6+hash(k,5)*(H-10); ctx.fillStyle=rgba(shade(hex2rgb('#7a5230'),0.7+hash(k,9)*0.7),0.55); ctx.beginPath(); ctx.arc(px,py,1.5+hash(k,2)*2.4,0,6.29); ctx.fill(); }
+  // top line of residue / grass
+  ctx.fillStyle=opts.top||'#4d7d2e'; ctx.fillRect(x,gy-3,w,6);
+}
+function eduCloud(x,y,s,col){ ctx.fillStyle=col; ctx.beginPath(); ctx.arc(x,y,16*s,0,6.29); ctx.arc(x+18*s,y-8*s,20*s,0,6.29); ctx.arc(x+40*s,y,15*s,0,6.29); ctx.arc(x+20*s,y+6*s,16*s,0,6.29); ctx.fill(); }
+function eduArrow(x1,y1,x2,y2,col,lw,head){ ctx.strokeStyle=col; ctx.fillStyle=col; ctx.lineWidth=lw; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke(); const a=Math.atan2(y2-y1,x2-x1);
+  ctx.beginPath(); ctx.moveTo(x2,y2); ctx.lineTo(x2-Math.cos(a-0.45)*head,y2-Math.sin(a-0.45)*head); ctx.lineTo(x2-Math.cos(a+0.45)*head,y2-Math.sin(a+0.45)*head); ctx.closePath(); ctx.fill(); }
+
+function drawEduArt(kind, ax, ay, aw, ah, portrait){
+  ctx.save();
+  ctx.beginPath(); ctx.rect(ax,ay,aw,ah); ctx.clip();
+  const LW=400, LH=portrait?300:400;
+  const s=Math.max(aw/LW, ah/LH);
+  ctx.translate(ax+(aw-LW*s)/2, ay+(ah-LH*s)/2); ctx.scale(s,s);
+  const gy = portrait? 150 : 190;   // ground line in local units
+  const T=animT;
+  const sway=Math.sin(T*1.6)*3;
+  const money=(v)=>(typeof moneyText==='function'? moneyText(v) : '$'+v);
+
+  if(kind==='notill'){
+    eduSky(0,0,LW,LH,gy); eduSun(330,62,30);
+    eduCloud(50,60,0.9,'rgba(255,255,255,0.85)');
+    eduSoil(0,gy,LW,LH);
+    // stubble
+    ctx.strokeStyle='#d8b868'; ctx.lineWidth=3; for(let k=0;k<26;k++){ const px=8+k*15.5; ctx.beginPath(); ctx.moveTo(px,gy); ctx.lineTo(px+2,gy-12-hash(k,1)*8); ctx.stroke(); }
+    // intact roots under several plants
+    for(const px of [70,160,250,335]){ eduRoots(px,gy,LH-gy,60,'#e2c99a',4.2); eduSprout(px,gy,62,sway*0.6); }
+    // worm channels
+    eduWorm(120,gy+(LH-gy)*0.62,1.1,T*2); eduWorm(270,gy+(LH-gy)*0.45,1.0,T*2+2);
+  }
+  else if(kind==='living'){
+    eduSky(0,0,LW,LH,gy); eduSun(70,58,26);
+    eduSoil(0,gy,LW,LH,{top:'#5b3a20'});
+    // organic matter bits near the top
+    for(let k=0;k<22;k++){ const px=hash(k,21)*LW, py=gy+8+hash(k,4)*26; ctx.save(); ctx.translate(px,py); ctx.rotate(hash(k,8)*3); ctx.fillStyle=k%2?'#2e1c10':'#8a6234'; ctx.fillRect(-5,-2,10,4); ctx.restore(); }
+    for(const px of [110,290]){ eduRoots(px,gy,LH-gy,60,'#e8d2a6',4); eduSprout(px,gy,70,sway*0.5); }
+    eduWorm(60,gy+(LH-gy)*0.45,1.25,T*2.2); eduWorm(200,gy+(LH-gy)*0.7,1.25,T*2.2+1.5); eduWorm(300,gy+(LH-gy)*0.55,1.1,T*2.2+3);
+    // microbes: glowing dots
+    for(let k=0;k<34;k++){ const px=hash(k,31)*LW, py=gy+20+hash(k,33)*(LH-gy-30); const p=0.55+0.45*Math.sin(T*2.4+k);
+      ctx.fillStyle=rgba([190,235,140],0.35*p+0.25); ctx.beginPath(); ctx.arc(px,py,2.2+hash(k,3)*2,0,6.29); ctx.fill();
+      ctx.fillStyle='rgba(230,255,200,0.9)'; ctx.beginPath(); ctx.arc(px,py,1.1,0,6.29); ctx.fill(); }
+  }
+  else if(kind==='cover'){
+    eduSky(0,0,LW,LH,gy); eduSun(320,60,28);
+    eduCloud(70,55,0.8,'rgba(255,255,255,0.85)');
+    eduSoil(0,gy,LW,LH);
+    // clover carpet
+    for(let k=0;k<30;k++){ const px=6+k*13.5, h=26+hash(k,6)*14; ctx.strokeStyle='#3f7f2e'; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(px,gy); ctx.lineTo(px+Math.sin(T*1.5+k)*2,gy-h); ctx.stroke();
+      const cxp=px+Math.sin(T*1.5+k)*2, cyp=gy-h; ctx.fillStyle=k%3?'#5aa33e':'#6fbb4c';
+      for(let q=0;q<3;q++){ const a=-Math.PI/2+q*2.09; ctx.beginPath(); ctx.arc(cxp+Math.cos(a)*4.5,cyp+Math.sin(a)*4.5,4.6,0,6.29); ctx.fill(); }
+      if(k%5===2){ ctx.fillStyle='#e9a6c8'; ctx.beginPath(); ctx.arc(cxp+6,cyp-8,4.5,0,6.29); ctx.fill(); } }
+    // winter rye blades rising taller
+    ctx.strokeStyle='#8fbf5a'; ctx.lineWidth=2.4; for(let k=0;k<14;k++){ const px=20+k*28; ctx.beginPath(); ctx.moveTo(px,gy); ctx.quadraticCurveTo(px+4,gy-50,px+10+sway*1.5,gy-78-hash(k,2)*14); ctx.stroke(); }
+    for(const px of [60,150,240,330]) eduRoots(px,gy,(LH-gy)*0.9,50,'#e2c99a',3.2);
+  }
+  else if(kind==='water'){
+    eduSky(0,0,LW,LH,gy,'rain');
+    eduCloud(40,52,1.3,'#8b9aa6'); eduCloud(230,44,1.4,'#7f8f9c');
+    eduSoil(0,gy,LW,LH,{top:'#5d8a34'});
+    // rain
+    ctx.strokeStyle='rgba(210,235,255,0.8)'; ctx.lineWidth=2; ctx.lineCap='round';
+    for(let k=0;k<40;k++){ const px=(hash(k,41)*LW + T*30)%LW, py=gy*0.25 + ((hash(k,43)*gy*0.75 + T*260)%(gy*0.72)); ctx.beginPath(); ctx.moveTo(px,py); ctx.lineTo(px-3,py+12); ctx.stroke(); }
+    // residue cover
+    ctx.strokeStyle='#d8b868'; ctx.lineWidth=3; for(let k=0;k<24;k++){ const px=6+k*16.5; ctx.beginPath(); ctx.moveTo(px,gy-2); ctx.lineTo(px+10,gy-6-hash(k,1)*4); ctx.stroke(); }
+    for(const px of [80,200,320]){ eduSprout(px,gy-4,58,sway*0.5); eduRoots(px,gy,LH-gy,60,'#e2c99a',3.6); }
+    // water held in the soil: blue droplets and damp glow
+    const dg=ctx.createLinearGradient(0,gy,0,LH); dg.addColorStop(0,'rgba(70,140,200,0.28)'); dg.addColorStop(1,'rgba(70,140,200,0.05)'); ctx.fillStyle=dg; ctx.fillRect(0,gy,LW,LH-gy);
+    for(let k=0;k<16;k++){ const px=hash(k,51)*LW, py=gy+24+hash(k,53)*(LH-gy-40); const r=4+hash(k,55)*3;
+      ctx.fillStyle='rgba(120,200,255,0.85)'; ctx.beginPath(); ctx.moveTo(px,py-r*1.4); ctx.quadraticCurveTo(px+r,py,px,py+r); ctx.quadraticCurveTo(px-r,py,px,py-r*1.4); ctx.fill(); }
+  }
+  else if(kind==='animals'){
+    eduSky(0,0,LW,LH,gy,'dusk'); eduSun(200,gy-34,34,3.2);
+    // rolling pasture
+    ctx.fillStyle='#6f9a3c'; ctx.beginPath(); ctx.moveTo(0,gy-18); ctx.quadraticCurveTo(200,gy-50,LW,gy-14); ctx.lineTo(LW,LH); ctx.lineTo(0,LH); ctx.fill();
+    ctx.fillStyle='#5d8a32'; ctx.fillRect(0,gy+10,LW,LH);
+    eduSoil(0,gy+70,LW,LH,{top:'#5d8a32'});
+    for(const px of [70,200,330]) eduRoots(px,gy+70,(LH-gy-70),40,'#e2c99a',3);
+    // stubble
+    ctx.strokeStyle='#e0c478'; ctx.lineWidth=2.5; for(let k=0;k<22;k++){ const px=8+k*18; ctx.beginPath(); ctx.moveTo(px,gy+12); ctx.lineTo(px+3,gy-2-hash(k,1)*8); ctx.stroke(); }
+    eduSheep(120,gy-6,2.3,1); eduHen(250,gy+2,2.0,-1); eduHen(305,gy+8,1.7,1);
+    // eggs and a wool tuft
+    ctx.fillStyle='#fbf1dc'; for(const [ex,ey] of [[262,gy+40],[280,gy+44],[272,gy+34]]){ ctx.beginPath(); ctx.ellipse(ex,ey,6,8,0.2,0,6.29); ctx.fill(); }
+    ctx.fillStyle='#f2eee4'; for(let q=0;q<5;q++){ ctx.beginPath(); ctx.arc(80+q*7, gy+42+Math.sin(q)*3, 7,0,6.29); ctx.fill(); }
+    // manure: free fertilizer, small dark mounds with sparkle
+    for(const [mx,my] of [[180,gy+46],[215,gy+54],[150,gy+56]]){ ctx.fillStyle='#3a2616'; ctx.beginPath(); ctx.ellipse(mx,my,10,4.5,0,0,6.29); ctx.fill(); ctx.fillStyle='#523620'; ctx.beginPath(); ctx.ellipse(mx-1,my-3,6,3.5,0,0,6.29); ctx.fill(); }
+  }
+  else if(kind==='inputs'){
+    eduSky(0,0,LW,LH,gy); eduSun(200,58,28);
+    eduSoil(0,gy,LW,LH);
+    // three sacks fading away on the left side
+    const labels=['Fertilizer','Nitrogen','Pesticides'];
+    labels.forEach((lb,k)=>{ const bx=34+k*0, by=gy-150+k*0; });
+    const sack=(bx,by,lb,fade)=>{ ctx.save(); ctx.globalAlpha*=fade;
+      ctx.fillStyle='#d8c49a'; ctx.beginPath(); ctx.moveTo(bx-30,by+70); ctx.quadraticCurveTo(bx-36,by+20,bx-20,by+8); ctx.lineTo(bx+20,by+8); ctx.quadraticCurveTo(bx+36,by+20,bx+30,by+70); ctx.quadraticCurveTo(bx,by+80,bx-30,by+70); ctx.fill();
+      ctx.strokeStyle='#8a6a3a'; ctx.lineWidth=2; ctx.stroke();
+      ctx.fillStyle='#b89a66'; ctx.beginPath(); ctx.moveTo(bx-20,by+8); ctx.lineTo(bx-12,by-6); ctx.lineTo(bx+12,by-6); ctx.lineTo(bx+20,by+8); ctx.closePath(); ctx.fill();
+      ctx.fillStyle='#5a3e1e'; ctx.font='bold 11px "Trebuchet MS",sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(lb,bx,by+30);
+      // cross-out
+      ctx.strokeStyle='rgba(170,50,40,0.85)'; ctx.lineWidth=4; ctx.beginPath(); ctx.moveTo(bx-25,by+66); ctx.lineTo(bx+25,by+12); ctx.stroke();
+      ctx.restore(); };
+    sack(128,gy-92,'Fertilizer',0.92); sack(200,gy-92,'Nitrogen',0.92); sack(272,gy-92,'Pesticides',0.92);
+    // healthy plants in front
+    for(const px of [66,164,236,334]){ eduSprout(px,gy+6,54,sway*0.5); eduRoots(px,gy+6,(LH-gy)*0.8,40,'#e2c99a',3); }
+    eduWorm(180,gy+(LH-gy)*0.6,1.1,T*2);
+  }
+  else if(kind==='carbon'){
+    eduSky(0,0,LW,LH,gy); eduSun(330,58,28);
+    eduCloud(60,50,0.9,'rgba(255,255,255,0.85)');
+    eduSoil(0,gy,LW,LH);
+    for(const px of [100,210,315]){ eduSprout(px,gy,78,sway*0.6); eduRoots(px,gy,LH-gy,60,'#e2c99a',4); }
+    // carbon moving from the air down into the leaves and soil
+    const flow=(x,y0,y1,off)=>{ const f=((T*0.35+off)%1); const yy=lerp(y0,y1,f); ctx.globalAlpha=Math.sin(f*Math.PI);
+      ctx.fillStyle='#2f3a44'; ctx.beginPath(); ctx.arc(x,yy,9,0,6.29); ctx.fill();
+      ctx.fillStyle='#eaf4ff'; ctx.font='bold 9px "Trebuchet MS",sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('CO2',x,yy+0.5); ctx.globalAlpha=1; };
+    for(let k=0;k<3;k++){ eduArrow([100,210,315][k],gy-120, [100,210,315][k], gy-86, 'rgba(40,60,80,0.55)', 2.5, 9); }
+    flow(100,gy-160,gy-90,0); flow(210,gy-160,gy-90,0.4); flow(315,gy-160,gy-90,0.75);
+    // stored carbon glowing in the soil
+    for(let k=0;k<20;k++){ const px=hash(k,61)*LW, py=gy+30+hash(k,63)*(LH-gy-45); const p=0.6+0.4*Math.sin(T*2+k);
+      ctx.fillStyle=rgba([40,34,30],0.9); ctx.beginPath(); ctx.arc(px,py,4.5,0,6.29); ctx.fill();
+      ctx.strokeStyle=rgba([150,220,120],0.55*p); ctx.lineWidth=1.5; ctx.beginPath(); ctx.arc(px,py,7.5,0,6.29); ctx.stroke(); }
+  }
+  else if(kind==='profit'){
+    eduSky(0,0,LW,LH,gy,'dusk'); eduSun(200,70,30,3);
+    eduSoil(0,gy+40,LW,LH,{top:'#5d8a32'});
+    ctx.fillStyle='#6f9a3c'; ctx.fillRect(0,gy,LW,42);
+    const zox=Math.max(0,Math.floor(G.money)), std=Math.max(0,Math.floor(G.std.money));
+    const mx=Math.max(zox,std,1), maxH=(gy-40);
+    const bh1=Math.max(14,maxH*zox/mx), bh2=Math.max(14,maxH*std/mx);
+    const base=gy+34, bw=92;
+    const bar=(bx,h,c1,c2,label,val)=>{ const g=ctx.createLinearGradient(0,base-h,0,base); g.addColorStop(0,c1); g.addColorStop(1,c2);
+      ctx.save(); ctx.shadowColor='rgba(0,0,0,0.35)'; ctx.shadowBlur=12; ctx.shadowOffsetY=4; rr(bx,base-h,bw,h,10); ctx.fillStyle=g; ctx.fill(); ctx.restore();
+      ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillStyle='#fff8e0'; ctx.font='bold 22px Georgia, serif'; ctx.fillText(money(val),bx+bw/2,Math.min(base-h-24, gy-14)-14);
+      ctx.fillStyle='#f6ecd6'; ctx.font='bold 16px "Trebuchet MS",sans-serif'; ctx.fillText(label,bx+bw/2,base+22); };
+    bar(78,bh1,'#a6d866','#4f8a2c','ZOX farm',Math.floor(G.money));
+    bar(230,bh2,'#e8c98a','#a8823e','Standard farm',Math.floor(G.std.money));
+    // coins on the winning side
+    const bx_coins=78+bw/2; if(G.money>G.std.money && bh1>80){ for(let k=0;k<4;k++){ ctx.fillStyle='#f2c84a'; ctx.beginPath(); ctx.ellipse(bx_coins, base-bh1+34+k*8, 24, 6, 0,0,6.29); ctx.fill(); ctx.strokeStyle='#b88a1e'; ctx.lineWidth=1; ctx.stroke(); } }
+  }
+  else if(kind==='nutrition'){
+    eduSky(0,0,LW,LH,gy); eduSun(200,64,36,3.4);
+    // table
+    const ty=gy+50;
+    eduSoil(0,gy,LW,LH,{top:'#6f9a3c'});
+    ctx.fillStyle='#8a5a32'; ctx.fillRect(0,ty,LW,LH-ty); ctx.fillStyle='#a06c3c'; ctx.fillRect(0,ty,LW,8);
+    // basket
+    ctx.fillStyle='#c8964e'; ctx.beginPath(); ctx.moveTo(70,ty+10); ctx.lineTo(330,ty+10); ctx.lineTo(306,ty+92); ctx.quadraticCurveTo(200,ty+104,94,ty+92); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle='#9a6a30'; ctx.lineWidth=1.5; for(let k=0;k<6;k++){ ctx.beginPath(); ctx.moveTo(76+k*0,ty+22+k*12); ctx.lineTo(324,ty+22+k*12); ctx.stroke(); }
+    ctx.strokeStyle='#b07e3a'; ctx.lineWidth=7; ctx.beginPath(); ctx.arc(200,ty+8,92,Math.PI*1.08,Math.PI*1.92); ctx.stroke();
+    // produce
+    const tom=(x,y,r)=>{ ctx.fillStyle='#d8402c'; ctx.beginPath(); ctx.arc(x,y,r,0,6.29); ctx.fill(); ctx.fillStyle='#4f8a2c'; eduLeaf(x,y-r+2,r*0.8,-2.4,'#4f8a2c'); ctx.fillStyle='rgba(255,255,255,0.35)'; ctx.beginPath(); ctx.arc(x-r*0.35,y-r*0.35,r*0.22,0,6.29); ctx.fill(); };
+    tom(130,ty-4,24); tom(180,ty-12,27); tom(232,ty-8,25); tom(276,ty,21);
+    // kale leaves
+    for(let k=0;k<4;k++) eduLeaf(150+k*30,ty-34,44,-1.9+k*0.25,k%2?'#2f6f4a':'#3f8a55');
+    // carrots
+    ctx.fillStyle='#e8802a'; for(const cx0 of [110,290]){ ctx.beginPath(); ctx.moveTo(cx0-8,ty-20); ctx.lineTo(cx0+8,ty-20); ctx.lineTo(cx0,ty+18); ctx.closePath(); ctx.fill(); eduLeaf(cx0,ty-20,22,-1.57,'#4f8a2c'); }
+  }
+  ctx.restore();
+  // divider between art and text
+  ctx.save(); ctx.strokeStyle='rgba(184,138,52,0.55)'; ctx.lineWidth=2; ctx.beginPath();
+  if(portrait){ ctx.moveTo(ax+18,ay+ah); ctx.lineTo(ax+aw-18,ay+ah); } else { ctx.moveTo(ax+aw,ay+18); ctx.lineTo(ax+aw,ay+ah-18); }
+  ctx.stroke(); ctx.restore();
 }
 
 // ---------- solar panels ----------
@@ -1452,6 +1856,7 @@ function frame(now){
   let dt=Math.min(0.05,(now-last)/1000); last=now;
   animT+=dt;
   if(G.started && !G.ended) updateExplain(dt);
+  if(G.started && !G.ended) updateEdu();
   if(G.started && !G.paused && !G.ended && !explainHolding()){ const sdt=dt*G.speed; sim(sdt); updateParticles(sdt); }
   else if(!G.started){ // idle time on title
     G.time=G.time+dt/DAY_LEN*0.25; if(G.time>0.62)G.time=0.36; }
@@ -1490,7 +1895,8 @@ function render(dt){
   if(G.ended) drawEnd();
   drawYearSummary();
   drawExplain();
-  drawRotateHint();
+  if(!G.edu) drawRotateHint();
+  drawEdu();
 }
 // book link on the final "Why farm the regenerative way?" screen
 const bookLink=document.getElementById('bookLink');
@@ -1530,7 +1936,7 @@ function drawRotateHint(){
   if(!G.started) hint='Tap anywhere to continue';
   else if(G.cropGuide) hint='Tap anywhere to choose your crops';
   else if(G.plantingDay && !G.ended) hint='Tap "Start the two years" to begin';
-  else if(G.explain) hint='Tap anywhere to continue';
+  else if(G.explain || G.edu) hint='Tap anywhere to continue';
   else if(G.ended) hint=G.endWhy?'Tap anywhere to farm again':'Tap anywhere to continue';
   else if(G.yearSummary) hint='Tap anywhere to continue';
   if(hint) ctx.fillText(hint,cx,iy+140);
