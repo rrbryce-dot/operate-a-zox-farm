@@ -77,7 +77,7 @@ function newPlot(i,j){
     seedPhase:rnd()*6.28, erosion:0};
 }
 function reset(){
-  G={ time:0.40, day:1, season:0, year:1, seasonCount:0, speed:1, paused:false, started:false, ended:false,
+  G={ time:0.40, day:1, season:0, year:1, seasonCount:0, speed:1, paused:false, started:false, cropGuide:false, ended:false,
     money:220, energy:0, battery:0, score:0, eggs:0, wool:0,
     tool:'inspect', crop:'wheat', animal:'chicken',
     plots:[], animals:[], particles:[], floaters:[], clouds:[], birds:[],
@@ -150,7 +150,8 @@ const uiHits=[]; // clickable rects filled each frame
 function hitUI(x,y){ for(let k=uiHits.length-1;k>=0;k--){const h=uiHits[k]; if(x>=h.x&&x<=h.x+h.w&&y>=h.y&&y<=h.y+h.h)return h;} return null; }
 cv.addEventListener('click',e=>{
   const p=toDesign(e);
-  if(!G.started){ reset(); G.started=true; initAudio(); return; }
+  if(!G.started){ reset(); G.started=true; G.cropGuide=true; initAudio(); return; }
+  if(G.cropGuide){ G.cropGuide=false; return; }
   if(G.ended){ reset(); G.started=true; return; }
   if(G.yearSummary){ const h0=hitUI(p.x,p.y); if(h0){h0.fn(); return;} G.yearSummary=null; G.paused=false; return; }
   if(G.explain){ closeExplain(); return; }
@@ -159,7 +160,8 @@ cv.addEventListener('click',e=>{
 cv.addEventListener('contextmenu',e=>{e.preventDefault();});
 window.addEventListener('keydown',e=>{
   const k=e.key.toLowerCase();
-  if(!G.started){reset();G.started=true;initAudio();return;}
+  if(!G.started){reset();G.started=true;G.cropGuide=true;initAudio();return;}
+  if(G.cropGuide){G.cropGuide=false;return;}
   if(G.ended&&k==='enter'){reset();G.started=true;return;}
   if(G.explain){ if(k==='enter'||k===' '){closeExplain(); e.preventDefault();} return; }
   if(k===' '){G.paused=!G.paused;e.preventDefault();}
@@ -1306,6 +1308,45 @@ function drawTitle(){
   ctx.fillStyle='#2a2008'; ctx.font='bold 24px "Trebuchet MS",sans-serif'; ctx.fillText('Start',DW/2,y+h-52);
   ctx.fillStyle='rgba(255,255,255,0.8)'; ctx.font='16px "Trebuchet MS",sans-serif'; ctx.fillText('Click to continue',DW/2,y+h-14);
 }
+
+function drawCropGuide(){
+  ctx.fillStyle='rgba(6,10,14,0.62)'; ctx.fillRect(-400,-400,DW+800,DH+800);
+  const w=1480,h=820,x=(DW-w)/2,y=(DH-h)/2; panel(x,y,w,h,22,0.9);
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle='#ffe9b0'; ctx.font='bold 44px Georgia, serif'; ctx.fillText('Know your crops before you start',DW/2,y+48);
+  ctx.fillStyle='rgba(255,255,255,0.85)'; ctx.font='20px "Trebuchet MS",sans-serif';
+  ctx.fillText('Both farms plant the same crop mix. Here is what each crop gives you, and what it costs you.',DW/2,y+92);
+  const crops=[
+    ['wheat','Wheat','Seed $12 a plot. Sells for $34. Grows in spring and autumn.','A steady grain crop that leaves a good amount of stubble.','Grows slowly under the shade of the solar panels, and only in spring and autumn.'],
+    ['corn','Corn','Seed $16 a plot, the most expensive. Sells for $52, the highest.','The biggest harvest income, and it leaves the most residue to cover the soil.','The slowest crop to grow, and the solar panel shade slows it further. Spring and summer only.'],
+    ['beans','Beans','Seed $10 a plot. Sells for $36. Grows in spring and summer.','Adds nitrogen to the soil, so soil health rises when it is harvested. It handles shade well.','Leaves less residue than wheat or corn, so it covers less of the ground.'],
+    ['clover','Clover cover','Seed $6 a plot. Not sold. Grows in spring, summer and autumn.','Earns the most carbon credits, 2.2 a plot, and adds nitrogen to the soil. Handles shade well.','Brings in no harvest income.'],
+    ['kale','Kale','Seed $9 a plot. Sells for $38. Grows in spring and autumn.','Good harvest income for its seed cost, and it likes the shade under the solar panels.','Earns the fewest carbon credits and leaves the least residue.'],
+    ['rye','Winter rye','Seed $6 a plot. Not sold. Grows in autumn and winter.','Keeps growing in winter, when other crops struggle, and earns 2.0 carbon credits a plot. Leaves plenty of residue.','Brings in no harvest income.'],
+  ];
+  const colW=700, rowH=196, left=x+30, top=y+122;
+  crops.forEach((c,k)=>{
+    const cx=left+(k%2)*(colW+20), cy=top+Math.floor(k/2)*rowH;
+    ctx.fillStyle='rgba(255,255,255,0.06)'; rr(cx,cy,colW,rowH-14,14); ctx.fill();
+    const cr=CROPS[c[0]];
+    ctx.fillStyle=cr.color; ctx.beginPath(); ctx.arc(cx+26,cy+30,11,0,6.29); ctx.fill();
+    ctx.textAlign='left'; ctx.fillStyle='#ffe9b0'; ctx.font='bold 26px Georgia, serif'; ctx.fillText(c[1],cx+48,cy+30);
+    ctx.fillStyle='rgba(255,255,255,0.8)'; ctx.font='17px "Trebuchet MS",sans-serif'; ctx.fillText(c[2],cx+48,cy+60);
+    ctx.fillStyle='#cfe8a0'; ctx.font='bold 18px "Trebuchet MS",sans-serif'; ctx.fillText('Benefits',cx+20,cy+92);
+    ctx.fillStyle='#fff'; ctx.font='18px "Trebuchet MS",sans-serif'; wrapText(c[3],cx+120,cy+92,colW-140,23);
+    ctx.fillStyle='#ff9a7a'; ctx.font='bold 18px "Trebuchet MS",sans-serif'; ctx.fillText('Disadvantages',cx+20,cy+142);
+    ctx.fillStyle='#fff'; ctx.font='18px "Trebuchet MS",sans-serif'; wrapText(c[4],cx+160,cy+142,colW-180,23);
+  });
+  const pulse=0.7+0.3*Math.sin(animT*3);
+  rr(DW/2-190,y+h-64,380,50,25); ctx.fillStyle='rgba(130,175,60,'+pulse+')'; ctx.fill();
+  ctx.textAlign='center'; ctx.fillStyle='#fff'; ctx.font='bold 24px "Trebuchet MS",sans-serif'; ctx.fillText('Choose your crops',DW/2,y+h-39);
+}
+function wrapText(text,x,y,maxW,lh){
+  const words=text.split(' '); let line='', n=0;
+  for(const wd of words){ const t=line?line+' '+wd:wd; if(ctx.measureText(t).width>maxW && line){ ctx.fillText(line,x,y+n*lh); line=wd; n++; } else line=t; }
+  if(line) ctx.fillText(line,x,y+n*lh);
+}
+
 function finalScore(){
   const soil=avg(p=>p.soil); let cover=0; for(const p of G.plots) if(p.residue>15||(p.crop&&p.crop.g>0.3))cover++;
   const flock=G.animals.length? G.animals.reduce((s,a)=>s+a.happy,0)/G.animals.length:0;
@@ -1370,7 +1411,8 @@ function render(dt){
   if(!(G.started && G.plantingDay && !G.ended)) drawUI();
   if(!G.started) drawTitle();
   if(G.started && !G.ended && !G.plantingDay && !G.yearSummary) drawCompareLive();
-  if(G.started && !G.ended && G.plantingDay) drawSetup();
+  if(G.started && !G.ended && G.plantingDay && !G.cropGuide) drawSetup();
+  if(G.started && G.cropGuide) drawCropGuide();
   if(G.ended) drawEnd();
   drawYearSummary();
   drawExplain();
