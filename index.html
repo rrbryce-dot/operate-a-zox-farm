@@ -8,11 +8,14 @@
   html,body{margin:0;height:100%;background:#0b0f14;overflow:hidden;font-family:"Trebuchet MS","Segoe UI",Verdana,sans-serif;user-select:none;-webkit-user-select:none}
   canvas{display:block;width:100vw;height:100vh;cursor:pointer}
   #err{position:fixed;left:10px;bottom:10px;color:#f88;font-size:12px;white-space:pre-wrap;max-width:60vw}
+  #bookLink{display:none;position:fixed;z-index:5;box-sizing:border-box;align-items:center;justify-content:center;text-decoration:none;color:#1d2416;background:#ffe27a;border:2px solid #fff6d0;border-radius:999px;font-weight:bold;font-family:"Trebuchet MS","Segoe UI",Verdana,sans-serif;white-space:nowrap;box-shadow:0 3px 10px rgba(0,0,0,.4);cursor:pointer;line-height:1}
+  #bookLink:hover{background:#fff0a8}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="err"></div>
+<a id="bookLink" href="https://rrbryce-dot.github.io/luckiest-dog-book/" target="_blank" rel="noopener">Get the book: The Luckiest Dog on the Porch</a>
 <script>
 "use strict";
 window.onerror=(m,s,l)=>{document.getElementById('err').textContent+=m+' @'+l+'\n';};
@@ -1421,6 +1424,7 @@ function frame(now){
   else if(!G.started){ // idle time on title
     G.time=G.time+dt/DAY_LEN*0.25; if(G.time>0.62)G.time=0.36; }
   try{ render(dt); }catch(e){ if(!window.__e){window.__e=1; document.getElementById('err').textContent+=e.stack+'\n';} }
+  try{ syncBookLink(); }catch(e){}
   requestAnimationFrame(frame);
 }
 function render(dt){
@@ -1455,6 +1459,22 @@ function render(dt){
   drawYearSummary();
   drawExplain();
   drawRotateHint();
+}
+// book link on the final "Why farm the regenerative way?" screen
+const bookLink=document.getElementById('bookLink');
+for(const ev of ['click','mousedown','mouseup','pointerdown','pointerup','touchstart','touchend']) bookLink.addEventListener(ev,e=>{ e.stopPropagation(); });
+function syncBookLink(){
+  const show=!!(G.started && G.ended && G.endWhy);
+  if(!show){ if(bookLink.style.display!=='none') bookLink.style.display='none'; return; }
+  // design rect: centered, between the yellow closing line (ends ~y 712) and "Click to farm again" (~y 800)
+  const bw=640, bh=56, bx=(DW-bw)/2, by=726;
+  bookLink.style.display='flex';
+  bookLink.style.left=(OX+bx*S)+'px';
+  bookLink.style.top=(OY+by*S)+'px';
+  bookLink.style.width=(bw*S)+'px';
+  bookLink.style.height=(bh*S)+'px';
+  bookLink.style.fontSize=(26*S)+'px';
+  bookLink.style.borderWidth=Math.max(1,2*S)+'px';
 }
 function portraitPhone(){ return VH>VW*1.15 && OY>60; }
 function drawRotateHint(){
