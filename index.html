@@ -289,8 +289,8 @@ function plantByMix(){
       G.stats.planted++; planted++;
     }
   }
-  // the standard farm plants the same mix, so it pays the same seed cost at each replanting
-  if(!free && spent>0 && G.std){ G.std.inputs.seed+=spent; G.std.money-=spent; G.std.inputTotal+=spent; }
+  // the standard farm plants only crops it can sell, so it pays its own seed cost for the plots replanted, at the same seed prices per crop
+  if(!free && planted>0 && G.std){ const ss=stdSeedCost(planted); G.std.inputs.seed+=ss; G.std.money-=ss; G.std.inputTotal+=ss; }
   if(planted && free) say('The farm is planted, and both farms paid for the seed. Watch the seasons run.');
   return planted;
 }
@@ -317,18 +317,49 @@ function animalsArrive(endedSeason, endedYear){
 // Growing seasons: $4.00 a plot = seed 0.50 + fertilizer 1.50 + nitrogen 1.25 + pesticides 0.75.
 // Winter: $1.00 a plot = seed 0.10 + fertilizer 0.40 + nitrogen 0.30 + pesticides 0.20.
 const STD_INPUTS={ grow:{seed:0.50, fertilizer:1.50, nitrogen:1.25, pesticides:0.75}, winter:{seed:0.10, fertilizer:0.40, nitrogen:0.30, pesticides:0.20} };
-const STD_INPUT_KEYS=['fertilizer','nitrogen','pesticides'];   // seed is charged separately, the same amount the ZOX farm pays
+// The standard (traditional) farm plants crops it can sell: wheat, corn, beans and kale, not the clover and winter rye cover crops.
+// Its shares follow the sellable crops in the player's mix, in proportion. If the player plants only cover crops, it uses the default sellable mix.
+const STD_SELLABLE=['wheat','corn','beans','kale'];
+const STD_DEFAULT_SELLABLE={wheat:20,corn:15,beans:15,clover:0,kale:10,rye:0};
+function stdMixShares(){
+  const out={}; for(const k of CROP_KEYS) out[k]=0;
+  let sum=0; for(const k of STD_SELLABLE) sum+=Math.max(0,G.mix[k]);
+  const src = sum>0 ? G.mix : STD_DEFAULT_SELLABLE;
+  if(sum<=0) for(const k of STD_SELLABLE) sum+=src[k];
+  for(const k of STD_SELLABLE) out[k]=Math.max(0,src[k])/sum;
+  return out;
+}
+function stdSeedPerPlot(){ const sh=stdMixShares(); let c=0; for(const k of STD_SELLABLE) c+=sh[k]*CROPS[k].cost; return c; }
+// seed for the standard farm's replanted plots, split by its mix with the same largest-remainder rule the ZOX farm uses
+function stdSeedCost(n){
+  const sh=stdMixShares();
+  const want=STD_SELLABLE.map(k=>({k, exact:n*sh[k]}));
+  want.forEach(w=>{w.n=Math.floor(w.exact);});
+  let left=n-want.reduce((a,w)=>a+w.n,0);
+  want.slice().sort((a,b)=>(b.exact-b.n)-(a.exact-a.n)).forEach(w=>{ if(left>0){w.n++; left--;} });
+  let c=0; for(const w of want) c+=w.n*CROPS[w.k].cost; return c;
+}
+// whole percents for the standard farm sheet, adding to 100
+function stdMixPercents(){
+  const sh=stdMixShares();
+  const want=CROP_KEYS.map(k=>({k, exact:100*sh[k]}));
+  want.forEach(w=>{w.n=Math.floor(w.exact);});
+  let left=100-want.reduce((a,w)=>a+w.n,0);
+  want.slice().sort((a,b)=>(b.exact-b.n)-(a.exact-a.n)).forEach(w=>{ if(left>0){w.n++; left--;} });
+  const out={}; want.forEach(w=>{out[w.k]=w.n;}); return out;
+}
+const STD_INPUT_KEYS=['fertilizer','nitrogen','pesticides'];   // seed is charged separately, at each planting, for the standard farm's own sellable mix
 function updateStandard(seasonEnded){
   queueExplain('inputs');
   // game model of a standard tilled farm on the same land: plowed each season, residue removed, bare soil, inputs bought. No solar panels.
   const st=G.std, n=G.plots.length;
   st.tilled+=n;
   st.soil=clamp(st.soil-5,5,100);
-  st.cover=coverPct();   // same ground cover as the ZOX farm: same crop mix, same cover rule
+  st.cover=coverPct();   // same ground cover as the ZOX farm, for comparison
   const seasonFactor = seasonEnded===3? 0 : 1;
-  const total=mixTotal();
+  const sh=stdMixShares();   // the standard farm's sellable mix
   let price=0;
-  for(const k of CROP_KEYS){ const sh=total>0?G.mix[k]/total:0; price+=sh*CROPS[k].sell; }
+  for(const k of STD_SELLABLE){ price+=sh[k]*CROPS[k].sell; }
   st.mixPrice=price;
   const income=n*0.55*price*seasonFactor*(0.7+st.soil/200);
   const rate=STD_INPUTS[seasonEnded===3?'winter':'grow'];
@@ -847,9 +878,10 @@ function drawPlant(cr,type,x,y,g,dead,health,windS,ph,p){
 // ---------- explanation pop-ups (each shown once) ----------
 const EXPLAIN={
   planted:{title:'Both farms are planted', lines:[
-    'Both farms are planted with the same crop mix.',
+    'The standard farm is planted with crops it can sell.',
     'Both farms pay for the opening seed.',
-    'From here, both farms start even, so you can compare them.']},
+    'Both pay the same seed price for each crop.',
+    'Now you can compare the two farms.']},
   solar:{title:'The solar panels are producing', lines:[
     'The ZOX farm sells the power from its solar panels.',
     'That money is solar income, shown on the comparison.',
@@ -866,8 +898,8 @@ const EXPLAIN={
     'Their manure is free fertilizer for the soil.']},
   inputs:{title:'Standard farm inputs', lines:[
     'At the end of the season, the standard farm pays for',
-    'seed, fertilizer, nitrogen, and pesticides.',
-    'The ZOX farm pays the same for seed, but its fertilizer',
+    'fertilizer, nitrogen, and pesticides. It also pays for seed.',
+    'The ZOX farm pays for seed too, but its fertilizer',
     'is free, from the animals, with no nitrogen or pesticides.']},
   winter:{title:'Winter begins', lines:[
     'In winter, most crops die back.',
@@ -1103,7 +1135,7 @@ function drawSheet(x,y,title,sub,editable,shares){
   const hy=y+112;
   ctx.font='bold 15px "Trebuchet MS",sans-serif'; ctx.fillStyle='rgba(255,255,255,0.75)';
   ctx.textAlign='left'; ctx.fillText('Crop',x+30,hy);
-  ctx.textAlign='center'; ctx.fillText(editable?'Move the slider':'Same as your ZOX farm',x+SLIDE.x0+SLIDE.len/2,hy);
+  ctx.textAlign='center'; ctx.fillText(editable?'Move the slider':'Crops it can sell',x+SLIDE.x0+SLIDE.len/2,hy);
   ctx.fillText('Share of farm',x+w-85,hy);
   ctx.strokeStyle='rgba(255,255,255,0.25)'; ctx.lineWidth=1;
   ctx.beginPath(); ctx.moveTo(x+20,hy+16); ctx.lineTo(x+w-20,hy+16); ctx.stroke();
@@ -1113,7 +1145,7 @@ function drawSheet(x,y,title,sub,editable,shares){
     ctx.fillStyle=cr.color; ctx.beginPath(); ctx.arc(x+36,ry,9,0,6.29); ctx.fill();
     ctx.textAlign='left'; ctx.fillStyle='#fff'; ctx.font='bold 21px "Trebuchet MS",sans-serif'; ctx.fillText(cr.name,x+54,ry);
     const x0=x+SLIDE.x0;
-    drawSlider(x0,ry,SLIDE.len,G.mix[k],editable);
+    drawSlider(x0,ry,SLIDE.len,shares[k],editable);
     if(editable) sliderHits.push({k,x0,len:SLIDE.len,y:ry,x:x0-22,top:ry-26,w:SLIDE.len+44,h:52});
     ctx.textAlign='center'; ctx.fillStyle=editable?'#ffe27a':'#f0dcb0'; ctx.font='bold 26px "Trebuchet MS",sans-serif';
     ctx.fillText(shares[k]+'%',x+w-85,ry);
@@ -1129,13 +1161,13 @@ function drawSetup(){
   ctx.fillStyle='rgba(6,10,14,0.62)'; ctx.fillRect(-400,-400,DW+800,DH+800);
   ctx.textAlign='center'; ctx.textBaseline='middle';
   ctx.fillStyle='#ffe9b0'; ctx.font='bold 38px Georgia, serif'; ctx.fillText('Choose your crops: your ZOX farm against a standard farm',DW/2,62);
-  ctx.fillStyle='#fff'; ctx.font='19px "Trebuchet MS",sans-serif'; ctx.fillText('Move the sliders on your ZOX farm. The standard farm gets the same percentages.',DW/2,98);
+  ctx.fillStyle='#fff'; ctx.font='19px "Trebuchet MS",sans-serif'; ctx.fillText('Move the sliders on your ZOX farm. The standard farm plants only crops it can sell.',DW/2,98);
   const shares=mixShares(), total=mixTotal();
   drawSheet(SHEET.lx,SHEET.y,'Your ZOX farm','No-till, with solar panels and animals',true,shares);
-  drawSheet(SHEET.rx,SHEET.y,'Standard farm','Traditional farm: plowed, no solar, the game\'s model',false,shares);
+  drawSheet(SHEET.rx,SHEET.y,'Standard farm','Traditional farm: plowed, no solar, the game\'s model',false,stdMixPercents());
   // note under the sheets
   ctx.textAlign='center'; ctx.font='17px "Trebuchet MS",sans-serif'; ctx.fillStyle='#dfeecf';
-  const note = 'When you raise one crop, the other crops go down, so the total stays 100%. Both farms plant this same mix.';
+  const note = 'When you raise one crop, the other crops go down, so the total stays 100%. The standard farm plants only crops it can sell.';
   ctx.fillText(note,DW/2,SHEET.y+SHEET.h+28);
   const bw=360,bh=62,bx=DW/2-bw/2,by=SHEET.y+SHEET.h+52;
   rr(bx,by,bw,bh,31); ctx.fillStyle=total>0?'rgba(130,175,60,0.97)':'rgba(70,80,60,0.9)'; ctx.fill();
@@ -1240,7 +1272,7 @@ function drawGuide(){
   const head=(t)=>{ yy+=8; ctx.fillStyle='#ffe9b0'; ctx.font='bold 17px "Trebuchet MS",sans-serif'; ctx.fillText(t,x+16,yy); yy+=25; };
   const line=(t,col)=>{ ctx.fillStyle=col||'#fff'; ctx.font='15px "Trebuchet MS",sans-serif'; ctx.fillText(t,x+16,yy); yy+=21; };
   ctx.fillStyle='#ffe9b0'; ctx.font='bold 22px Georgia, serif'; ctx.fillText('How the ZOX farm works',x+16,yy); yy+=30;
-  if(G.plantingDay){ line('Your ZOX farm plays against a','#cfe8a0'); line('standard farm with the same crops.','#cfe8a0'); }
+  if(G.plantingDay){ line('Your ZOX farm plays against a','#cfe8a0'); line('standard farm that sells its crops.','#cfe8a0'); }
   else { line('The farm plants, replants and harvests','#cfe8a0'); line('itself. Just watch the seasons.','#cfe8a0'); }
   head('Crops');
   line('Seed costs $6 to $16 a plot.');
@@ -1324,7 +1356,7 @@ function drawCropGuide(){
   ctx.textAlign='center'; ctx.textBaseline='middle';
   ctx.fillStyle='#ffe9b0'; ctx.font='bold 44px Georgia, serif'; ctx.fillText('Know your crops before you start',DW/2,y+48);
   ctx.fillStyle='rgba(255,255,255,0.85)'; ctx.font='20px "Trebuchet MS",sans-serif';
-  ctx.fillText('Both farms plant the same crop mix. Here is what each crop gives you, and what it costs you.',DW/2,y+92);
+  ctx.fillText('The standard farm plants only crops it can sell. Here is what each crop gives you, and what it costs you.',DW/2,y+92);
   const crops=[
     ['wheat','Wheat','Seed $12 a plot. Sells for $34. Grows in spring and autumn.','A steady grain crop that leaves a good amount of stubble.','Grows slowly under the shade of the solar panels, and only in spring and autumn.'],
     ['corn','Corn','Seed $16 a plot, the most expensive. Sells for $52, the highest.','The biggest harvest income, and it leaves the most residue to cover the soil.','The slowest crop to grow, and the solar panel shade slows it further. Spring and summer only.'],
