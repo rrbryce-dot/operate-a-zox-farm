@@ -1,0 +1,1408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Operate a ZOX Farm</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0f14;overflow:hidden;font-family:"Trebuchet MS","Segoe UI",Verdana,sans-serif;user-select:none;-webkit-user-select:none}
+  canvas{display:block;width:100vw;height:100vh;cursor:pointer}
+  #err{position:fixed;left:10px;bottom:10px;color:#f88;font-size:12px;white-space:pre-wrap;max-width:60vw}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="err"></div>
+<script>
+"use strict";
+window.onerror=(m,s,l)=>{document.getElementById('err').textContent+=m+' @'+l+'\n';};
+/* ============================================================
+   STUBBLE & SUN — no-till farming + agrivoltaics + grazing
+   Everything drawn procedurally on canvas. No external assets.
+   ============================================================ */
+const cv=document.getElementById('c'), ctx=cv.getContext('2d');
+let VW=1280, VH=720, DPR=1, S=1, OX=0, OY=0;
+const DW=1600, DH=900;
+function resize(){
+  DPR=Math.min(window.devicePixelRatio||1,2);
+  VW=window.innerWidth; VH=window.innerHeight;
+  cv.width=Math.round(VW*DPR); cv.height=Math.round(VH*DPR);
+  S=Math.min(VW/DW, VH/DH);
+  OX=(VW-DW*S)/2; OY=(VH-DH*S)/2;
+}
+window.addEventListener('resize',resize); resize();
+
+// ---------- utils ----------
+const clamp=(v,a,b)=>v<a?a:v>b?b:v;
+const lerp=(a,b,t)=>a+(b-a)*t;
+const smooth=(a,b,x)=>{const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+const rnd=mulberry32(20261220);
+function hash(i,j){let h=(i*374761393+j*668265263)|0;h=(h^(h>>>13))*1274126177;return((h^(h>>>16))>>>0)/4294967296;}
+function hex2rgb(h){h=h.replace('#','');return [parseInt(h.slice(0,2),16),parseInt(h.slice(2,4),16),parseInt(h.slice(4,6),16)];}
+function mix(c1,c2,t){const a=typeof c1==='string'?hex2rgb(c1):c1,b=typeof c2==='string'?hex2rgb(c2):c2;return [lerp(a[0],b[0],t),lerp(a[1],b[1],t),lerp(a[2],b[2],t)];}
+function rgba(c,a=1){return 'rgba('+(c[0]|0)+','+(c[1]|0)+','+(c[2]|0)+','+a+')';}
+function shade(c,k){return [clamp(c[0]*k,0,255),clamp(c[1]*k,0,255),clamp(c[2]*k,0,255)];}
+
+// ---------- isometric ----------
+const TW=104, TH=52, COLS=12, ROWS=8;
+const ORX=DW/2+10, ORY=196;
+function iso(gx,gy){return {x:ORX+(gx-gy)*TW/2, y:ORY+(gx+gy)*TH/2};}
+function invIso(sx,sy){const a=(sx-ORX)/(TW/2), b=(sy-ORY)/(TH/2);return {gx:(a+b)/2, gy:(b-a)/2};}
+
+// ---------- time & seasons ----------
+const DAY_LEN=3;             // real seconds per game day at 1x
+const DAYS_PER_SEASON=5;
+const SEASONS=['Spring','Summer','Autumn','Winter'];
+const SEASON_TINT=[ [255,240,220],[255,236,190],[255,214,170],[215,230,255] ];
+const TOTAL_SEASONS=8;       // 2 years
+
+// ---------- crops ----------
+const CROPS={
+  wheat:{name:'Wheat', cost:12, sell:34, grow:2.6, seasons:[0,2], sun:1.0, residue:38, color:'#d9b24a', tip:'#f2d879', kind:'grain', carbon:1.0},
+  corn:{name:'Corn', cost:16, sell:52, grow:3.4, seasons:[0,1], sun:1.2, residue:60, color:'#5fa23a', tip:'#e8d36a', kind:'tall', carbon:1.4},
+  beans:{name:'Beans', cost:10, sell:36, grow:2.3, seasons:[0,1], sun:0.7, residue:30, color:'#3f8f3a', tip:'#8fd06a', kind:'bush', fixer:true, carbon:1.6},
+  clover:{name:'Clover cover', cost:6, sell:0, grow:2.0, seasons:[0,1,2], sun:0.55, residue:45, color:'#4c9a45', tip:'#e9a6c8', kind:'cover', fixer:true, carbon:2.2},
+  kale:{name:'Kale', cost:9, sell:38, grow:2.2, seasons:[0,2], sun:0.5, residue:22, color:'#2f6f4a', tip:'#5fae7a', kind:'leaf', carbon:0.8},
+  rye:{name:'Winter rye', cost:6, sell:0, grow:3.0, seasons:[2,3], sun:0.8, residue:50, color:'#6aa050', tip:'#b8d27a', kind:'cover', carbon:2.0},
+};
+const CARBON_PRICE=10; // dollars paid per carbon credit
+const CROP_KEYS=['wheat','corn','beans','clover','kale','rye'];
+
+// ---------- game state ----------
+let G;
+function newPlot(i,j){
+  return {i,j, soil:38+rnd()*14, moisture:55+rnd()*15, cover:0, residue:8+rnd()*10, worms:30+rnd()*20,
+    crop:null, panel:false, tilled:0, bare:0, manure:0, flash:0, grazed:0,
+    seedPhase:rnd()*6.28, erosion:0};
+}
+function reset(){
+  G={ time:0.40, day:1, season:0, year:1, seasonCount:0, speed:1, paused:false, started:false, ended:false,
+    money:220, energy:0, battery:0, score:0, eggs:0, wool:0,
+    tool:'inspect', crop:'wheat', animal:'chicken',
+    plots:[], animals:[], particles:[], floaters:[], clouds:[], birds:[],
+    rain:0, rainTarget:0, weather:'clear', weatherT:10, wind:0.4,
+    msg:[], tutorial:0, stats:{harvests:0,grazedTotal:0,tilled:0,powerSold:0,planted:0},
+    carbon:0, carbonToday:0, carbonMoney:0, carbonLost:0, wholeFarmUsed:false, plantingDay:true, mix:{wheat:20,corn:15,beans:15,clover:20,kale:10,rye:20}, yearSummary:null, std:null, solar:null, led:{harvest:0,seed:0,animals:0,eggs:0,solar:0,carbon:0}, animalLog:[],
+    hover:null, showHelp:false, flashTool:0, tiltWarn:0 };
+  for(let j=0;j<ROWS;j++)for(let i=0;i<COLS;i++)G.plots.push(newPlot(i,j));
+  // a few starter residues from last year's harvest
+  for(const p of G.plots){ if(rnd()<0.7){p.residue=30+rnd()*35;p.cover=p.residue;} }
+  // solar panels are bought and installed when the two years start
+  G.std={soil:avg(p=>p.soil), money:G.money, cover:35, tilled:0, fertilizer:0, harvestIncome:0, inputs:{seed:0,fertilizer:0,nitrogen:0,pesticides:0}, inputTotal:0};
+  for(let k=0;k<7;k++)G.clouds.push({x:rnd()*DW*1.4-200,y:30+rnd()*150,s:0.6+rnd()*1.1,v:6+rnd()*8,a:0.55+rnd()*0.35});
+  for(let k=0;k<5;k++)G.birds.push({x:rnd()*DW,y:60+rnd()*120,v:30+rnd()*30,ph:rnd()*6});
+  say('Set your crop percentages, then start the two years.');
+}
+// Solar is part of a ZOX farm: a fixed set of panels over every other plot on every other row (24 of 96 plots). The ZOX farm buys them at $90 each (PANEL_COST).
+// The standard farm has no solar panels, pays no solar cost and gets no solar income.
+function placeSolar(){ for(const p of G.plots){ p.panel = (p.j%2===1) && (p.i%2===1); } }
+function plotAt(i,j){ if(i<0||j<0||i>=COLS||j>=ROWS)return null; return G.plots[j*COLS+i]; }
+function say(t,kind){ G.msg=[{t,life:5,kind:kind||'info'}]; }
+function floater(x,y,t,col){ G.floaters.push({x,y,t,life:1.8,col:col||'#fff'}); }
+
+// ---------- sky ----------
+const SKY_KEYS=[
+ [0.00,'#070b22','#141a3a'],[0.20,'#1a2348','#4a3a5e'],[0.27,'#5b4a7a','#f2a36b'],[0.33,'#4f86c9','#f7c98e'],
+ [0.50,'#2f78cf','#a9dcf5'],[0.68,'#3a7cc4','#bfe0ee'],[0.76,'#5a5f9e','#f5a35c'],[0.82,'#2b2a5a','#c9605a'],
+ [0.88,'#10163a','#2a2a55'],[1.00,'#070b22','#141a3a']];
+function skyColors(t){
+  for(let k=0;k<SKY_KEYS.length-1;k++){const a=SKY_KEYS[k],b=SKY_KEYS[k+1]; if(t>=a[0]&&t<=b[0]){const f=(t-a[0])/(b[0]-a[0]);return [mix(a[1],b[1],f),mix(a[2],b[2],f)];}}
+  return [hex2rgb('#070b22'),hex2rgb('#141a3a')];
+}
+function daylight(t){ return smooth(0.2,0.32,t)*(1-smooth(0.74,0.86,t)); }
+function sunPos(t){ // t 0.25 sunrise .. 0.8 sunset
+  const f=clamp((t-0.22)/0.6,0,1); const ang=Math.PI*f;
+  return {x:lerp(120,DW-120,f), y:560-Math.sin(ang)*470, elev:Math.sin(ang), f, up:t>0.2&&t<0.84};
+}
+function shadowVec(t){ // ground shadow direction & length from sun
+  const s=sunPos(t); const dir=s.f<0.5?1:-1; const len=clamp(1/Math.max(0.18,s.elev),1,4.2);
+  return {dx:dir*len*0.9, dy:len*0.28, len, alpha:0.42*Math.min(1,s.elev*2.2)};
+}
+
+// ---------- input ----------
+const mouse={x:-1,y:-1,down:false};
+function toDesign(e){const r=cv.getBoundingClientRect();return {x:(e.clientX-r.left-OX)/S, y:(e.clientY-r.top-OY)/S};}
+cv.addEventListener('mousemove',e=>{const p=toDesign(e);mouse.x=p.x;mouse.y=p.y;
+  if(sliderDrag){ setMixShare(sliderDrag.k,sliderValueFromX(sliderDrag,p.x)); }});
+function setupActive(){ return G.started && G.plantingDay && !G.ended; }
+function sliderAt(x,y){ for(const h of sliderHits){ if(x>=h.x&&x<=h.x+h.w&&y>=h.top&&y<=h.top+h.h) return h; } return null; }
+cv.addEventListener('mousedown',e=>{
+  if(e.button!==0 || !setupActive()) return;
+  const p=toDesign(e); const h=sliderAt(p.x,p.y);
+  if(h){ sliderDrag=h; setMixShare(h.k,sliderValueFromX(h,p.x)); }
+});
+window.addEventListener('mouseup',()=>{ sliderDrag=null; });
+cv.addEventListener('touchstart',e=>{ if(!setupActive())return; const t=e.touches[0]; const p=toDesign(t); const h=sliderAt(p.x,p.y); if(h){ sliderDrag=h; setMixShare(h.k,sliderValueFromX(h,p.x)); e.preventDefault(); } },{passive:false});
+cv.addEventListener('touchmove',e=>{ if(!sliderDrag)return; const p=toDesign(e.touches[0]); setMixShare(sliderDrag.k,sliderValueFromX(sliderDrag,p.x)); e.preventDefault(); },{passive:false});
+window.addEventListener('touchend',()=>{ sliderDrag=null; });
+cv.addEventListener('mouseleave',()=>{mouse.x=-1;mouse.y=-1;});
+const TOOLS=[
+ {id:'inspect',key:'1',name:'Look',icon:'eye'},
+ {id:'plant',key:'2',name:'Plant',icon:'seed'},
+ {id:'harvest',key:'3',name:'Harvest',icon:'sickle'},
+ {id:'panel',key:'4',name:'Solar panel',icon:'panel'},
+ {id:'animal',key:'5',name:'Animals',icon:'hen'},
+ {id:'water',key:'6',name:'Water',icon:'drop'},
+ {id:'till',key:'7',name:'Till (bad!)',icon:'plow'},
+];
+const uiHits=[]; // clickable rects filled each frame
+function hitUI(x,y){ for(let k=uiHits.length-1;k>=0;k--){const h=uiHits[k]; if(x>=h.x&&x<=h.x+h.w&&y>=h.y&&y<=h.y+h.h)return h;} return null; }
+cv.addEventListener('click',e=>{
+  const p=toDesign(e);
+  if(!G.started){ reset(); G.started=true; initAudio(); return; }
+  if(G.ended){ reset(); G.started=true; return; }
+  if(G.yearSummary){ const h0=hitUI(p.x,p.y); if(h0){h0.fn(); return;} G.yearSummary=null; G.paused=false; return; }
+  if(G.explain){ closeExplain(); return; }
+  const h=hitUI(p.x,p.y); if(h){ h.fn(); return; }
+});
+cv.addEventListener('contextmenu',e=>{e.preventDefault();});
+window.addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase();
+  if(!G.started){reset();G.started=true;initAudio();return;}
+  if(G.ended&&k==='enter'){reset();G.started=true;return;}
+  if(G.explain){ if(k==='enter'||k===' '){closeExplain(); e.preventDefault();} return; }
+  if(k===' '){G.paused=!G.paused;e.preventDefault();}
+  if(k==='f'){G.speed=G.speed===1?2:G.speed===2?4:1;}
+  if(k==='m'){toggleMute();}
+});
+
+// ---------- actions ----------
+function center(p){const c=iso(p.i+0.5,p.j+0.5);return c;}
+function actOn(p){
+  const c=center(p);
+  switch(G.tool){
+    case 'inspect': describe(p); break;
+    case 'plant': plant(p,c); break;
+    case 'harvest': harvest(p,c); break;
+    case 'panel': togglePanel(p,c); break;
+    case 'animal': placeAnimal(p,c); break;
+    case 'water': water(p,c); break;
+    case 'till': till(p,c); break;
+  }
+}
+function plant(p,c){
+  const cr=CROPS[G.crop];
+  if(p.crop){floater(c.x,c.y-30,'Already growing','#ffd'); return;}
+  const free=G.plantingDay;                       // seed is free on the opening planting day
+  if(!free && G.money<cr.cost){floater(c.x,c.y-30,'Need $'+cr.cost,'#faa'); return;}
+  const inSeason=cr.seasons.includes(G.season);
+  if(!free) G.money-=cr.cost;
+  G.stats.planted++;
+  p.crop={type:G.crop, g:0.02, health:1, dead:false, age:0};
+  // no-till drilling: seeds go into residue; a little disturbance only
+  p.cover=Math.max(p.cover,p.residue*0.8);
+  burst(c.x,c.y,'seed',8);
+  floater(c.x,c.y-52,'Grows to earn '+cr.carbon.toFixed(1)+' carbon credits','#9be07a');
+  if(!inSeason){ say(cr.name+' is out of season — it will grow slowly and may struggle.', 'warn'); }
+  else if(p.residue+ (p.crop&&0) >25 || p.cover>25){ floater(c.x,c.y-34,'Drilled into residue','#cfe8a0'); }
+  if(p.soil<30) say('This soil is tired. Leave residue, graze it, or sow a cover crop.','warn');
+}
+function plantWholeFarm(){
+  const cr=CROPS[G.crop];
+  const empty=G.plots.filter(p=>!p.crop);
+  if(!empty.length){ say('Every plot is already planted.'); return; }
+  const free=G.plantingDay || !G.wholeFarmUsed;   // seed is free on the opening planting day
+  let n=0, spent=0;
+  for(const p of empty){
+    if(!free){ if(G.money<cr.cost) break; G.money-=cr.cost; spent+=cr.cost; }
+    p.crop={type:G.crop, g:0.02, health:1, dead:false, age:0};
+    p.cover=Math.max(p.cover,p.residue*0.8);
+    G.stats.planted++; n++;
+    if(n%3===0){ const c=center(p); burst(c.x,c.y,'seed',4); }
+  }
+  if(n>0) G.wholeFarmUsed=true;
+  sfx('seed');
+  if(n<empty.length) say('Planted '+cr.name+' on '+n+' plots for $'+spent+'. Not enough money for the other '+(empty.length-n)+'.','warn');
+  else say('Planted '+cr.name+' on all '+n+' empty plots'+(free?' — opening seed is free.':' for $'+spent+'.')+' Each growing plot earns carbon credits.');
+  if(!cr.seasons.includes(G.season)) say(cr.name+' is out of season — it will grow slowly and may struggle.','warn');
+}
+function endPlantingDay(){
+  if(!G.plantingDay) return;
+  G.plantingDay=false;
+  installSolar();
+  queueExplain('planted');
+}
+const SOLAR_PANELS=24;
+function installSolar(){
+  placeSolar();
+  G.solar={count:SOLAR_PANELS, cost:SOLAR_PANELS*PANEL_COST, paid:0};
+  for(const p of G.plots) if(p.panel){ const c=center(p); burst(c.x,c.y-30,'spark',4); }
+  sfx('build');
+  say(SOLAR_PANELS+' solar panels bought and installed on the ZOX farm. They are paid for at the end of Spring.');
+}
+function paySolar(){
+  // pay what the farm can, keeping $200 back for seed; any rest is paid at the next season end
+  const so=G.solar; if(!so || so.paid>=so.cost) return 0;
+  const pay=Math.max(0, Math.min(so.cost-so.paid, G.money-200));
+  G.money-=pay; so.paid+=pay; return pay;
+}
+function setMixShare(k,v){
+  // the chosen crop takes v percent; the other crops share the rest in proportion, so the mix always adds to 100
+  v=clamp(Math.round(v),0,100);
+  const others=CROP_KEYS.filter(o=>o!==k);
+  const rest=others.reduce((a,o)=>a+G.mix[o],0);
+  const left=100-v;
+  const want=others.map(o=>({o, exact: rest>0 ? left*G.mix[o]/rest : left/others.length}));
+  want.forEach(w=>{w.n=Math.floor(w.exact);});
+  let rem=left-want.reduce((a,w)=>a+w.n,0);
+  want.slice().sort((a,b)=>(b.exact-b.n)-(a.exact-a.n)).forEach(w=>{ if(rem>0){w.n++; rem--;} });
+  G.mix[k]=v; want.forEach(w=>{G.mix[w.o]=w.n;});
+}
+function mixTotal(){ let t=0; for(const k of CROP_KEYS) t+=G.mix[k]; return t; }
+// shares in whole percents that always add to 100 (largest remainder)
+function moneyText(v){ v=Math.floor(v); return v<0 ? '-$'+(-v) : '$'+v; }
+function mixShares(){
+  const total=mixTotal(), out={};
+  if(total<=0){ for(const k of CROP_KEYS) out[k]=0; return out; }
+  const want=CROP_KEYS.map(k=>({k, exact:100*G.mix[k]/total}));
+  want.forEach(w=>{w.n=Math.floor(w.exact);});
+  let left=100-want.reduce((a,w)=>a+w.n,0);
+  want.slice().sort((a,b)=>(b.exact-b.n)-(a.exact-a.n)).forEach(w=>{ if(left>0){w.n++; left--;} });
+  want.forEach(w=>{out[w.k]=w.n;});
+  return out;
+}
+function plantByMix(){
+  const empty=G.plots.filter(p=>!p.crop);
+  if(!empty.length) return 0;
+  const total=mixTotal(); if(total<=0){ say('Set at least one crop percentage above 0.','warn'); return 0; }
+  // largest remainder: plot counts follow the percentages
+  const want=CROP_KEYS.map(k=>({k, exact:empty.length*G.mix[k]/total}));
+  want.forEach(w=>{w.n=Math.floor(w.exact);});
+  let left=empty.length-want.reduce((a,w)=>a+w.n,0);
+  want.slice().sort((a,b)=>(b.exact-b.n)-(a.exact-a.n)).forEach(w=>{ if(left>0){w.n++; left--;} });
+  const free=false;   // seed is paid, including the opening planting
+  const order=empty.slice(); for(let i=order.length-1;i>0;i--){ const j=Math.floor(rnd()*(i+1)); [order[i],order[j]]=[order[j],order[i]]; }
+  let idx=0, planted=0, spent=0;
+  for(const w of want){ const cr=CROPS[w.k];
+    for(let q=0;q<w.n && idx<order.length;q++){
+      if(!free){ G.money-=cr.cost; spent+=cr.cost; G.led.seed+=cr.cost; }   // planting is not blocked when money runs short
+      const p=order[idx++]; p.crop={type:w.k,g:0.02,health:1,dead:false,age:0}; p.cover=Math.max(p.cover,p.residue*0.8);
+      G.stats.planted++; planted++;
+    }
+  }
+  // the standard farm plants the same mix, so it pays the same seed cost at each replanting
+  if(!free && spent>0 && G.std){ G.std.inputs.seed+=spent; G.std.money-=spent; G.std.inputTotal+=spent; }
+  if(planted && free) say('The farm is planted, and both farms paid for the seed. Watch the seasons run.');
+  return planted;
+}
+function autoHarvest(){
+  for(const p of G.plots){ if(p.crop && !p.crop.dead && p.crop.g>=1) harvest(p,{x:-999,y:-999}); }
+}
+function animalsArrive(endedSeason, endedYear){
+  const open=G.plots.filter(p=>p.residue>15);
+  let hens=0, sheep=0, paid=0;
+  const add=(type,fee)=>{ if(G.animals.length>=26) return; const p=G.plots[Math.floor(rnd()*G.plots.length)];
+    G.animals.push({type,x:p.i+0.5,y:p.j+0.5,tx:p.i+0.5,ty:p.j+0.5,dir:rnd()<0.5?1:-1,ph:rnd()*6,state:'walk',timer:rnd()*2,hunger:40,happy:70,produce:0,eatT:0,bob:rnd()*6});
+    G.money+=fee; paid+=fee; G.led.animals+=fee; if(type==='chicken') hens++; else sheep++; };
+  const visits=Math.max(1,Math.round(open.length/16));
+  for(let k=0;k<visits;k++){ add('chicken',25); if(k%2===1) add('sheep',60); }
+  const label='End of '+SEASONS[endedSeason]+', Year '+endedYear;
+  let t;
+  if(hens+sheep) t=label+': after the harvest, '+hens+' hens and '+sheep+' sheep arrived to eat the spent crops. Their animal owner paid $'+paid+'.';
+  else t=label+': after the harvest, the flock is full at '+G.animals.length+' animals.';
+  say(t);
+  if(hens+sheep) queueExplain('animals');
+  G.animalLog.push({season:SEASONS[endedSeason], year:endedYear, seasonCount:G.seasonCount, hens, sheep, paid, total:G.animals.length, msg:t});
+}
+// Standard farm inputs, charged at the end of each season. GAME ASSUMPTIONS, not real prices.
+// Growing seasons: $4.00 a plot = seed 0.50 + fertilizer 1.50 + nitrogen 1.25 + pesticides 0.75.
+// Winter: $1.00 a plot = seed 0.10 + fertilizer 0.40 + nitrogen 0.30 + pesticides 0.20.
+const STD_INPUTS={ grow:{seed:0.50, fertilizer:1.50, nitrogen:1.25, pesticides:0.75}, winter:{seed:0.10, fertilizer:0.40, nitrogen:0.30, pesticides:0.20} };
+const STD_INPUT_KEYS=['fertilizer','nitrogen','pesticides'];   // seed is charged separately, the same amount the ZOX farm pays
+function updateStandard(seasonEnded){
+  queueExplain('inputs');
+  // game model of a standard tilled farm on the same land: plowed each season, residue removed, bare soil, inputs bought. No solar panels.
+  const st=G.std, n=G.plots.length;
+  st.tilled+=n;
+  st.soil=clamp(st.soil-5,5,100);
+  st.cover=coverPct();   // same ground cover as the ZOX farm: same crop mix, same cover rule
+  const seasonFactor = seasonEnded===3? 0 : 1;
+  const total=mixTotal();
+  let price=0;
+  for(const k of CROP_KEYS){ const sh=total>0?G.mix[k]/total:0; price+=sh*CROPS[k].sell; }
+  st.mixPrice=price;
+  const income=n*0.55*price*seasonFactor*(0.7+st.soil/200);
+  const rate=STD_INPUTS[seasonEnded===3?'winter':'grow'];
+  let costs=0;
+  for(const k of STD_INPUT_KEYS){ const c=n*rate[k]; st.inputs[k]+=c; costs+=c; }
+  st.money+=income-costs;
+  st.fertilizer=st.inputs.fertilizer+st.inputs.nitrogen;
+  st.inputTotal+=costs;
+  st.harvestIncome+=income;
+  st.lastInputs=costs;
+}
+function yearReport(yearLabel){
+  const soil=avg(p=>p.soil); let cover=0; for(const p of G.plots) if(p.residue>15||(p.crop&&p.crop.g>0.3))cover++;
+  return {yearLabel, soil, cover:cover/G.plots.length*100, money:G.money, carbon:G.carbon, animals:G.animals.length,
+    harvest:G.led.harvest, seed:G.led.seed, solarPaid:G.solar?G.solar.paid:0, solarCost:G.solar?G.solar.cost:0, solarIncome:G.led.solar||0,
+    std:{soil:G.std.soil, cover:cover/G.plots.length*100, money:G.std.money, carbon:0, harvest:G.std.harvestIncome, inputs:Object.assign({},G.std.inputs), seed:G.std.inputs.seed, inputTotal:G.std.inputTotal}};
+}
+function harvest(p,c){
+  if(!p.crop){floater(c.x,c.y-30,'Nothing to harvest','#ffd');return;}
+  const cr=CROPS[p.crop.type];
+  if(p.crop.dead){ // dead crop: cut it down into residue for the animals
+    p.residue=clamp(p.residue+cr.residue*0.8*p.crop.health+10,0,100); p.cover=p.residue; p.crop=null;
+    floater(c.x,c.y-34,'Dead crop left as mulch','#e8d3a0'); burst(c.x,c.y,'straw',10); return;
+  }
+  if(p.crop.g<1){floater(c.x,c.y-30,'Not ripe yet ('+Math.round(p.crop.g*100)+'%)','#ffd');return;}
+  if(cr.kind==='cover'){
+    // cover crops are rolled/crimped or left for grazing — become residue
+    p.residue=clamp(p.residue+cr.residue,0,100); p.cover=p.residue;
+    p.soil=clamp(p.soil+(cr.fixer?6:3),0,100); p.crop=null;
+    floater(c.x,c.y-34,'Cover crop rolled — soil +','#cfe8a0'); burst(c.x,c.y,'leaf',12); G.stats.harvests++; return;
+  }
+  const shadeBonus=1;
+  const val=Math.round(cr.sell*p.crop.health*(0.7+p.soil/200)*shadeBonus);
+  G.money+=val; G.led.harvest+=val; G.stats.harvests++; queueExplain('harvest');
+  p.residue=clamp(p.residue+cr.residue*p.crop.health,0,100); p.cover=p.residue;
+  if(cr.fixer) p.soil=clamp(p.soil+4,0,100);
+  p.crop=null;
+  floater(c.x,c.y-38,'+$'+val,'#ffe27a'); floater(c.x,c.y-16,'stubble left for animals','#e8d3a0');
+  burst(c.x,c.y,'straw',14); sfx('harvest');
+}
+const PANEL_COST=90;
+function togglePanel(p,c){
+  if(p.panel){removePanel(p);return;}
+  if(G.money<PANEL_COST){floater(c.x,c.y-30,'Need $'+PANEL_COST,'#faa');return;}
+  G.money-=PANEL_COST; p.panel=true; burst(c.x,c.y-40,'spark',10); sfx('build');
+  floater(c.x,c.y-70,'-$'+PANEL_COST,'#faa');
+}
+function removePanel(p){ p.panel=false; G.money+=Math.round(PANEL_COST*0.5); const c=center(p); floater(c.x,c.y-60,'Panel sold +$'+Math.round(PANEL_COST*0.5),'#ffe27a'); }
+function placeAnimal(p,c){
+  const fee=G.animal==='chicken'?25:60;
+  if(G.animals.length>=26){floater(c.x,c.y-30,'The flock is full','#ffd');return;}
+  G.money+=fee;
+  G.animals.push({type:G.animal,x:p.i+0.5,y:p.j+0.5,tx:p.i+0.5,ty:p.j+0.5,dir:rnd()<0.5?1:-1,ph:rnd()*6,state:'walk',timer:rnd()*2,hunger:40,happy:70,produce:0,eatT:0,bob:rnd()*6});
+  floater(c.x,c.y-40,(G.animal==='chicken'?'Hen':'Sheep')+' arrived','#fff');
+  floater(c.x,c.y-62,'Animal owner paid +$'+fee+' to feed','#ffe27a'); sfx('animal');
+}
+function water(p,c){ p.moisture=clamp(p.moisture+30,0,100); burst(c.x,c.y-10,'water',14); sfx('water'); }
+function till(p,c){
+  p.tilled=1; G.stats.tilled++;
+  p.soil=clamp(p.soil-14,0,100); p.worms=clamp(p.worms-25,0,100);
+  p.residue*=0.25; p.cover=p.residue; p.moisture=clamp(p.moisture-15,0,100); p.erosion+=1;
+  if(p.crop&&p.crop.type&&CROPS[p.crop.type].kind==='cover'){p.crop=null;}
+  burst(c.x,c.y,'dust',22); sfx('till');
+  if(G.carbon>0){ const lost=Math.min(G.carbon,0.5+p.residue/100); G.carbon-=lost; G.carbonLost+=lost; floater(c.x,c.y-58,'Carbon released −'+lost.toFixed(1)+' credit','#ff9a7a'); }
+  floater(c.x,c.y-36,'Tilled! Soil life hurt','#ff9a7a');
+  say('Tilling breaks up soil life and buries the residue that protects the ground. No-till keeps it covered.','warn');
+}
+
+function describe(p){
+  const c=center(p); let s='Soil '+Math.round(p.soil)+' · moisture '+Math.round(p.moisture)+' · residue '+Math.round(p.residue)+'%';
+  if(p.crop){const cr=CROPS[p.crop.type]; s+=' · '+cr.name+(p.crop.dead?' (dead)':' '+Math.round(p.crop.g*100)+'%');}
+  if(p.panel) s+=' · solar panel';
+  floater(c.x,c.y-30,s,'#fff');
+}
+
+// ---------- particles ----------
+function burst(x,y,kind,n){ for(let k=0;k<n;k++){ const a=rnd()*6.28, sp=20+rnd()*60;
+  G.particles.push({x,y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp*0.5-30-rnd()*30,life:0.7+rnd()*0.6,max:1.3,kind,r:2+rnd()*3,rot:rnd()*6}); } }
+function updateParticles(dt){
+  for(const q of G.particles){ q.life-=dt; q.x+=q.vx*dt; q.y+=q.vy*dt; q.vy+= (q.kind==='rain'?0:90)*dt; q.rot+=dt*4; }
+  G.particles=G.particles.filter(q=>q.life>0);
+  for(const f of G.floaters){f.life-=dt; f.y-=22*dt;}
+  G.floaters=G.floaters.filter(f=>f.life>0);
+  for(const m of G.msg)m.life-=dt; G.msg=G.msg.filter(m=>m.life>0);
+}
+
+// ---------- simulation ----------
+let seasonDayClock=0;
+function sim(dt){
+  if(G.plantingDay && G.plots.every(p=>p.crop)) endPlantingDay();
+  const dayFrac=G.plantingDay?0:dt/DAY_LEN;
+  G.time+=dayFrac;
+  if(G.time>=1){ G.time-=1; G.day++; seasonDayClock++; newDay(); if(seasonDayClock>=DAYS_PER_SEASON){seasonDayClock=0; nextSeason();} }
+  const dl=daylight(G.time);
+  // weather
+  G.weatherT-=dt;
+  if(G.weatherT<=0){ const r=rnd(); G.weather = r< (G.season===3?0.45:0.3) ? (G.season===3?'snow':'rain') : 'clear'; G.weatherT=8+rnd()*18; }
+  G.rainTarget = G.weather==='clear'?0:1;
+  G.rain += (G.rainTarget-G.rain)*Math.min(1,dt*0.8);
+  G.wind = 0.35+0.3*Math.sin(G.day*1.7+G.time*9)+G.rain*0.5;
+
+  // sun & shade
+  const sv=shadowVec(G.time);
+  for(const p of G.plots){ p.shade=0; }
+  if(dl>0.05){
+    for(const p of G.plots){ if(!p.panel)continue;
+      // panel casts shadow along shadow vector onto plots
+      for(let s=0.3;s<=1.6;s+=0.3){ const gi=Math.round(p.i+sv.dx*s), gj=Math.round(p.j+sv.dy*s*1.2+0.0);
+        // shadows fall mostly across rows in screen-x; map to grid
+        const q=plotAt(p.i+Math.round(sv.dx*s*0.7), p.j-Math.round(sv.dx*s*0.7));
+        if(q&&q!==p) q.shade=Math.max(q.shade,0.55*dl);
+      }
+      p.shade=Math.max(p.shade,0.75*dl); // directly under the panel
+    }
+  }
+  // plots
+  for(const p of G.plots){
+    const shade=p.shade||0;
+    // moisture: rain adds, evaporation depends on cover, shade, season
+    const coverFrac=clamp((p.residue+(p.crop?25*p.crop.g:0))/100,0,1);
+    const evap=(0.10+0.22*dl)*(1-0.6*coverFrac)*(1-0.45*shade)*(G.season===1?1.5:G.season===3?0.4:1)*(p.tilled?1.35:1);
+    p.moisture=clamp(p.moisture+(G.rain*0.55*(G.weather==='snow'?0.3:1)-evap)*dayFrac*3.2*10,0,100);
+    // residue decays slowly into soil
+    const decay=(0.9+p.worms/60)*(G.season===3?0.3:1)*dayFrac;
+    const eaten=0;
+    if(p.residue>0){ const d=Math.min(p.residue,decay); p.residue-=d; p.soil=clamp(p.soil+d*0.05,0,100); }
+    // bare soil loses health, covered soil gains slowly
+    const bare=p.residue<15 && !(p.crop && p.crop.g>0.3);
+    if(bare){ p.soil=clamp(p.soil-(0.5+(G.rain>0.3?1.2:0))*dayFrac*(G.season===3?0.4:1),0,100); p.bare+=dayFrac; }
+    else { p.soil=clamp(p.soil+0.35*dayFrac,0,100); }
+    if(p.manure>0){ const m=Math.min(p.manure,2*dayFrac); p.manure-=m; p.soil=clamp(p.soil+m*0.6,0,100);}    
+    p.worms += ((p.soil*0.9 + p.residue*0.3) - p.worms)*dayFrac*0.5; p.worms=clamp(p.worms,0,100);
+    if(p.tilled) p.tilled=Math.max(0,p.tilled-dayFrac*0.5);
+    p.flash=Math.max(0,p.flash-dt);
+    // crops
+    if(p.crop){
+      const cr=CROPS[p.crop.type]; const c=p.crop;
+      c.age+=dayFrac;
+      if(!c.dead){
+        const inSeason=cr.seasons.includes(G.season);
+        let sunFit=1;
+        if(cr.sun>=1.0) sunFit=1-shade*0.55;              // sun lovers dislike heavy shade
+        else sunFit=1-Math.max(0, shade-0.2)*0.2 + (G.season===1? shade*0.35:0); // shade lovers enjoy summer shade
+        const water= p.moisture<20? 0.35+p.moisture/30 : p.moisture>92?0.85:1;
+        const soilf=0.55+p.soil/220;
+        const seasonf= inSeason?1:0.25;
+        const tempf= (G.season===3 && cr.kind!=='cover')?0.15:1;
+        const winterHardy = c.type==='rye'? 1: tempf;
+        const rate=(1/cr.grow)*sunFit*water*soilf*seasonf*(c.type==='rye'&&G.season===3?0.6:winterHardy);
+        const gBefore=Math.min(c.g,1);
+        c.g=clamp(c.g+rate*dayFrac,0,1.25);
+        const grew=Math.min(c.g,1)-gBefore;
+        if(grew>0 && cr.carbon){
+          const cc=grew*cr.carbon*(p.tilled>0?0.5:1);   // tilled ground holds less carbon
+          G.carbon+=cc; G.carbonToday+=cc;
+          const pay=cc*CARBON_PRICE; G.money+=pay; G.carbonMoney+=pay; G.led.carbon+=pay;
+        }
+        // stress
+        let stress=0;
+        if(p.moisture<15)stress+=0.25;
+        if(!inSeason&&G.season!==3)stress+=0.08;
+        if(G.season===3&&c.type!=='rye')stress+=0.5;
+        if(G.season===1&&cr.sun<0.7&&shade<0.2&&p.moisture<40)stress+=0.15;
+        c.health=clamp(c.health-stress*dayFrac+ (stress===0?0.1*dayFrac:0),0,1);
+        if(c.health<=0.05){ c.dead=true; }
+        if(c.g>1.18 && cr.kind!=='cover'){ c.overripe=(c.overripe||0)+dayFrac; if(c.overripe>1.5){c.dead=true;} }
+      }
+    }
+  }
+  updateAnimals(dt,dayFrac,dl);
+  if(!G.plantingDay) autoHarvest();
+  // solar power
+  let panels=0, cooled=0, panelUnits=0;
+  for(const p of G.plots) if(p.panel){ panels++; const cr=p.crop&&!p.crop.dead&&p.crop.g>0.15; if(cr)cooled++; panelUnits+=cr?1.2:1; }
+  const cloudF=1-0.55*G.rain;
+  const gen=panelUnits*0.42*dl*cloudF*(G.season===3?0.6:G.season===1?1.15:1)*dayFrac*10; // kWh-ish
+  G.cooledPanels=cooled;
+  G.energy+=gen;
+  // sell power continuously
+  if(G.energy>0){ const sell=G.energy; G.money+=sell*0.9; G.stats.powerSold+=sell; G.led.solar=(G.led.solar||0)+sell*0.9; if(G.led.solar>0) queueExplain('solar'); G.energy=0; G.powerFlash=(G.powerFlash||0)+gen; }
+  G.powerRate=panelUnits*0.42*dl*cloudF;
+  G.panels=panels;
+}
+function newDay(){
+  // eggs & wool
+  let hens=0,sheep=0; for(const a of G.animals){ if(a.type==='chicken')hens++; else sheep++; }
+  const eggs=Math.floor(hens*(0.5+avgHappy('chicken')/200)+rnd()*0.5);
+  if(eggs>0){ G.eggs+=eggs; G.money+=eggs*3; G.led.eggs+=eggs*3; }
+  if(sheep>0 && G.day%3===0){ const w=sheep; G.wool+=w; G.money+=w*6; G.led.eggs+=w*6; }
+  G.carbonToday=0;
+}
+function avgHappy(t){let s=0,n=0;for(const a of G.animals)if(a.type===t){s+=a.happy;n++;}return n?s/n:0;}
+function nextSeason(){
+  // the crop season that is ending: harvest what is ripe, then the animals arrive, then the season changes
+  const endedSeason=G.season, endedYear=G.year;
+  autoHarvest();
+  G.seasonCount++;
+  animalsArrive(endedSeason, endedYear);
+  updateStandard(endedSeason);
+  if(G.seasonCount===1 || (G.solar && G.solar.paid<G.solar.cost)) paySolar();
+  G.season=(G.season+1)%4; if(G.season===0)G.year++;
+  if(G.season===3) queueExplain('winter');
+  if(G.season===3){ for(const p of G.plots){ if(p.crop&&p.crop.type!=='rye'&&!p.crop.dead){ p.crop.dead=true; } } }
+  if(G.seasonCount>=TOTAL_SEASONS){ G.ended=true; return; }
+  for(const p of G.plots){ if(p.crop && p.crop.dead){ const cr=CROPS[p.crop.type]; p.residue=clamp(p.residue+cr.residue*0.6+8,0,100); p.cover=p.residue; p.crop=null; } }
+  plantByMix();
+  if(G.seasonCount===4){ G.yearSummary=yearReport('Year 1'); G.paused=true; }
+}
+
+// ---------- animals ----------
+function bestResiduePlot(a){
+  let best=null,bs=-1e9;
+  for(const p of G.plots){
+    if(p.residue<18)continue;
+    const d=Math.hypot(p.i+0.5-a.x,p.j+0.5-a.y);
+    let occ=0; for(const b of G.animals) if(b!==a && Math.hypot(b.tx-p.i-0.5,b.ty-p.j-0.5)<0.6) occ++;
+    const cropPenalty = p.crop && !p.crop.dead && p.crop.g<0.9 ? 25 : 0; // prefer not to trample young crops, but residue draws them
+    const s=p.residue*1.2 - d*6 - occ*18 - cropPenalty + rnd()*8;
+    if(s>bs){bs=s;best=p;}
+  }
+  return best;
+}
+function updateAnimals(dt,dayFrac,dl){
+  for(const a of G.animals){
+    a.timer-=dt; a.ph+=dt*(a.state==='walk'?9:3); a.bob+=dt*2;
+    const night=dl<0.08;
+    if(a.state==='walk'){
+      const dx=a.tx-a.x, dy=a.ty-a.y, d=Math.hypot(dx,dy);
+      if(d>0.05){ const sp=(a.type==='chicken'?0.55:0.38)*dt*(night?0.4:1); a.x+=dx/d*Math.min(sp,d); a.y+=dy/d*Math.min(sp,d); if(Math.abs(dx)>0.02)a.dir=dx>0?1:-1; }
+      else { a.state= a.eatTarget? 'eat':'idle'; a.timer= a.eatTarget? 3+rnd()*3 : 1+rnd()*3; a.eatTarget=false; }
+    } else if(a.state==='eat'){
+      const p=plotAt(Math.floor(a.x),Math.floor(a.y));
+      if(p && p.residue>10 && !night){
+        const bite=(a.type==='chicken'?3.2:5.0)*dt;
+        const ate=Math.min(p.residue,bite); p.residue-=ate; p.grazed+=ate; G.stats.grazedTotal+=ate;
+        a.hunger=clamp(a.hunger-ate*2.2,0,100);
+        // manure & scratching mixes residue into topsoil lightly
+        p.manure=clamp(p.manure+ate*0.25,0,40);
+        a.eatT+=dt;
+        if(rnd()<dt*3) { const c=iso(a.x,a.y); G.particles.push({x:c.x+(rnd()-0.5)*10,y:c.y-4,vx:(rnd()-0.5)*30,vy:-20-rnd()*20,life:0.6,max:0.6,kind:'crumb',r:1.5+rnd(),rot:0}); }
+        if(p.residue<=10){ a.state='idle'; a.timer=0.5; }
+      } else { a.state='idle'; a.timer=0.5; }
+      if(a.timer<=0){a.state='idle';a.timer=1;}
+    } else { // idle
+      if(a.timer<=0){
+        const hungry=a.hunger>25;
+        const target= hungry? bestResiduePlot(a):null;
+        if(target && target.residue>18 && !night){ a.tx=target.i+0.3+rnd()*0.4; a.ty=target.j+0.3+rnd()*0.4; a.eatTarget=true; }
+        else {
+          // wander, prefer shade on hot days
+          let tx=clamp(a.x+(rnd()-0.5)*4,0.3,COLS-0.3), ty=clamp(a.y+(rnd()-0.5)*4,0.3,ROWS-0.3);
+          if(G.season===1 && dl>0.5){ const shaded=G.plots.filter(p=>p.panel); if(shaded.length&&rnd()<0.7){const p=shaded[Math.floor(rnd()*shaded.length)]; tx=p.i+0.5; ty=p.j+0.8;} }
+          a.tx=tx;a.ty=ty; a.eatTarget=false;
+        }
+        a.state='walk';
+      }
+    }
+    a.hunger=clamp(a.hunger+dayFrac*22,0,100);
+    const p=plotAt(Math.floor(a.x),Math.floor(a.y));
+    const shaded=p&&p.panel;
+    let happy=100-a.hunger*0.7; if(G.season===1&&dl>0.6&&!shaded)happy-=15; if(shaded)happy+=5;
+    a.happy += (clamp(happy,0,100)-a.happy)*Math.min(1,dt*0.5);
+  }
+}
+
+// ---------- audio (procedural ambience) ----------
+let AC=null, muted=false, master=null;
+function initAudio(){
+  if(AC)return; try{
+    AC=new (window.AudioContext||window.webkitAudioContext)(); master=AC.createGain(); master.gain.value=0.18; master.connect(AC.destination);
+    // wind noise
+    const buf=AC.createBuffer(1,AC.sampleRate*2,AC.sampleRate); const d=buf.getChannelData(0); for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+    const src=AC.createBufferSource(); src.buffer=buf; src.loop=true; const f=AC.createBiquadFilter(); f.type='lowpass'; f.frequency.value=420;
+    const g=AC.createGain(); g.gain.value=0.35; src.connect(f); f.connect(g); g.connect(master); src.start();
+  }catch(e){}
+}
+function toggleMute(){ muted=!muted; if(master) master.gain.value=muted?0:0.18; }
+function tone(freq,dur,type,vol,slide){ if(!AC||muted)return; const o=AC.createOscillator(), g=AC.createGain(); o.type=type||'sine'; o.frequency.value=freq; if(slide)o.frequency.exponentialRampToValueAtTime(slide,AC.currentTime+dur);
+  g.gain.value=vol||0.2; g.gain.exponentialRampToValueAtTime(0.001,AC.currentTime+dur); o.connect(g); g.connect(master); o.start(); o.stop(AC.currentTime+dur); }
+function sfx(k){ if(k==='harvest'){tone(520,0.18,'triangle',0.25,780); setTimeout(()=>tone(780,0.2,'triangle',0.2,1040),90);} 
+  else if(k==='build'){tone(300,0.12,'square',0.12,600);} else if(k==='animal'){tone(700,0.1,'sawtooth',0.08,500);} else if(k==='water'){tone(900,0.25,'sine',0.1,400);} else if(k==='till'){tone(120,0.3,'sawtooth',0.15,60);} }
+
+// ============================================================
+// RENDERING
+// ============================================================
+let bgCanvas=null;
+function drawSky(t){
+  const [top,hor]=skyColors(t);
+  const g=ctx.createLinearGradient(0,0,0,600); g.addColorStop(0,rgba(top)); g.addColorStop(0.75,rgba(hor)); g.addColorStop(1,rgba(mix(hor,[120,140,90],0.25)));
+  ctx.fillStyle=g; ctx.fillRect(-OX/S-2,-OY/S-2,DW+2*OX/S+4,DH+2*OY/S+4);
+  const dl=daylight(t);
+  // stars
+  if(dl<0.6){ const a=(0.6-dl)/0.6; ctx.save(); for(let k=0;k<140;k++){ const x=hash(k,1)*DW, y=hash(k,2)*380; const tw=0.5+0.5*Math.sin(G.time*200+k); ctx.fillStyle='rgba(255,255,240,'+(a*(0.35+0.6*tw))+')'; ctx.fillRect(x,y,hash(k,3)<0.1?2.2:1.4,hash(k,3)<0.1?2.2:1.4);} ctx.restore(); }
+  // sun
+  const s=sunPos(t);
+  if(s.up){
+    const warm=1-s.elev; const col=mix([255,250,220],[255,150,80],warm*0.9);
+    const glow=ctx.createRadialGradient(s.x,s.y,10,s.x,s.y,260+warm*160); glow.addColorStop(0,rgba(col,0.75)); glow.addColorStop(0.25,rgba(col,0.25)); glow.addColorStop(1,rgba(col,0));
+    ctx.fillStyle=glow; ctx.fillRect(s.x-450,s.y-450,900,900);
+    ctx.fillStyle=rgba(mix(col,[255,255,255],0.4)); ctx.beginPath(); ctx.arc(s.x,s.y,34+warm*10,0,6.29); ctx.fill();
+  } else {
+    const mt=(t+0.5)%1; const m=sunPos(0.22+mt*0.6);
+    ctx.fillStyle='rgba(230,235,255,0.9)'; ctx.beginPath(); ctx.arc(m.x,Math.min(m.y,300),22,0,6.29); ctx.fill();
+    ctx.fillStyle=rgba(top); ctx.beginPath(); ctx.arc(m.x+9,Math.min(m.y,300)-4,19,0,6.29); ctx.fill();
+  }
+  // clouds
+  for(const c of G.clouds){
+    c.x+=c.v*0.016*(1+G.rain); if(c.x>DW+300)c.x=-350;
+    drawCloud(c.x,c.y,c.s,c.a*(0.35+0.65*Math.max(dl,0.2)), dl, t);
+  }
+}
+function drawCloud(x,y,s,a,dl,t){
+  const dusk=Math.max(smooth(0.7,0.78,t)*(1-smooth(0.82,0.88,t)), smooth(0.22,0.27,t)*(1-smooth(0.3,0.36,t)));
+  let col=mix([255,255,255],[255,170,140],dusk); col=mix(col,[150,160,180],G.rain*0.6); col=mix(col,[60,70,110],(1-dl)*0.7);
+  ctx.save(); ctx.translate(x,y); ctx.scale(s,s);
+  const blobs=[[0,0,46],[40,-14,38],[80,0,44],[30,12,40],[-30,8,30],[110,10,28]];
+  for(const b of blobs){ const g=ctx.createRadialGradient(b[0],b[1]-8,4,b[0],b[1],b[2]); g.addColorStop(0,rgba(col,a)); g.addColorStop(0.7,rgba(col,a*0.8)); g.addColorStop(1,rgba(col,0)); ctx.fillStyle=g; ctx.beginPath(); ctx.arc(b[0],b[1],b[2],0,6.29); ctx.fill(); }
+  ctx.restore();
+}
+function drawLandscape(t){
+  const dl=daylight(t);
+  const night=mix([1,1,1],[0.25,0.3,0.5],1-dl);
+  const seasonLeaf=[ '#4f8a3c','#3f7f34','#b5712e','#cfd8dc'][G.season];
+  // far hills
+  const layers=[ {y:470,amp:40,col:'#7f9cc4',f:0.004,ph:0}, {y:510,amp:34,col:'#5f8a62',f:0.006,ph:2}, {y:545,amp:22,col:'#4b7a3e',f:0.009,ph:4} ];
+  layers.forEach((L,li)=>{
+    ctx.beginPath(); ctx.moveTo(-400,DH+400);
+    for(let x=-400;x<=DW+400;x+=20){ const y=L.y+Math.sin(x*L.f+L.ph)*L.amp+Math.sin(x*L.f*2.7+L.ph)*L.amp*0.3; ctx.lineTo(x,y);}    
+    ctx.lineTo(DW+400,DH+400); ctx.closePath();
+    let col=hex2rgb(L.col); if(G.season===3) col=mix(col,[225,232,240],0.55); if(G.season===2&&li>0) col=mix(col,[170,130,60],0.35);
+    col=shade(col, night[0]); ctx.fillStyle=rgba(col); ctx.fill();
+  });
+  // distant tree lines
+  for(let k=0;k<40;k++){ const x=hash(k,11)*DW, base=520+hash(k,12)*30; const h=26+hash(k,13)*30;
+    let col=mix(seasonLeaf,[40,70,50],hash(k,14)*0.4); if(G.season===3)col=mix(col,[120,130,140],0.3); col=shade(col,night[0]*0.9);
+    ctx.fillStyle=rgba(col); ctx.beginPath(); ctx.moveTo(x,base-h); ctx.lineTo(x-h*0.35,base); ctx.lineTo(x+h*0.35,base); ctx.fill(); }
+  // ground meadow surrounding farm
+  const gy=560;
+  let meadow=hex2rgb(['#6aa347','#5f9a3e','#8a8f3e','#dfe6ea'][G.season]); meadow=shade(meadow,night[0]);
+  const mg=ctx.createLinearGradient(0,500,0,DH); mg.addColorStop(0,rgba(shade(meadow,1.08))); mg.addColorStop(1,rgba(shade(meadow,0.75)));
+  ctx.fillStyle=mg; ctx.fillRect(-400,535,DW+800,DH);
+  // grass tufts
+  ctx.lineWidth=1.2;
+  for(let k=0;k<260;k++){ const x=hash(k,21)*(DW+200)-100, y=545+hash(k,22)*(DH-545); const inFarm=pointInFarm(x,y); if(inFarm)continue;
+    const sw=Math.sin(G.time*60+x*0.02)*3*G.wind; ctx.strokeStyle=rgba(shade(meadow,0.7+hash(k,23)*0.5),0.8); ctx.beginPath(); ctx.moveTo(x,y); ctx.quadraticCurveTo(x+sw*0.5,y-5,x+sw,y-9-hash(k,24)*5); ctx.stroke(); }
+  drawBarn(t,night[0]);
+  drawWindbreak(t,night[0]);
+}
+function pointInFarm(x,y){ const g=invIso(x,y); return g.gx>-1.2&&g.gy>-1.2&&g.gx<COLS+1.2&&g.gy<ROWS+1.2; }
+function drawBarn(t,nf){
+  const x=170,y=520;
+  ctx.save();
+  // shadow
+  ctx.fillStyle='rgba(0,0,0,0.18)'; ctx.beginPath(); ctx.ellipse(x+30,y+62,120,18,0,0,6.29); ctx.fill();
+  ctx.fillStyle=rgba(shade(hex2rgb('#a33a2c'),nf)); ctx.fillRect(x-70,y-40,150,100);
+  ctx.fillStyle=rgba(shade(hex2rgb('#8a2f24'),nf)); ctx.beginPath(); ctx.moveTo(x-70,y-40); ctx.lineTo(x-70,y+60); ctx.lineTo(x-95,y+60); ctx.lineTo(x-95,y-25); ctx.closePath(); ctx.fill();
+  // roof
+  ctx.fillStyle=rgba(shade(hex2rgb('#5b5f66'),nf)); ctx.beginPath(); ctx.moveTo(x-82,y-38); ctx.lineTo(x-30,y-92); ctx.lineTo(x+30,y-92); ctx.lineTo(x+92,y-38); ctx.closePath(); ctx.fill();
+  ctx.fillStyle=rgba(shade(hex2rgb('#6d7178'),nf)); ctx.beginPath(); ctx.moveTo(x-30,y-92); ctx.lineTo(x-60,y-70); ctx.lineTo(x-105,y-24); ctx.lineTo(x-95,y-25); ctx.closePath(); ctx.fill();
+  // door
+  ctx.fillStyle=rgba(shade(hex2rgb('#f1e7d0'),nf)); ctx.fillRect(x-22,y-6,54,66);
+  ctx.strokeStyle=rgba(shade(hex2rgb('#a33a2c'),nf),1); ctx.lineWidth=3; ctx.beginPath(); ctx.moveTo(x-22,y-6); ctx.lineTo(x+32,y+60); ctx.moveTo(x+32,y-6); ctx.lineTo(x-22,y+60); ctx.stroke();
+  ctx.fillStyle=rgba(shade(hex2rgb('#f1e7d0'),nf)); ctx.fillRect(x-12,y-70,24,20);
+  // silo
+  ctx.fillStyle=rgba(shade(hex2rgb('#b9bec4'),nf)); ctx.fillRect(x+95,y-80,40,140);
+  ctx.fillStyle=rgba(shade(hex2rgb('#8d949c'),nf)); ctx.beginPath(); ctx.ellipse(x+115,y-80,20,10,0,Math.PI,0); ctx.fill();
+  ctx.fillStyle=rgba(shade(hex2rgb('#a4abb2'),nf)); ctx.beginPath(); ctx.ellipse(x+115,y-80,20,8,0,0,6.29); ctx.fill();
+  ctx.restore();
+}
+function drawWindbreak(t,nf){
+  for(let k=0;k<6;k++){ const x=1320+k*48, y=470+(k%2)*14; drawTree(x,y,0.9+hash(k,31)*0.4,nf,k); }
+  drawTree(60,640,1.3,nf,9);
+}
+function drawTree(x,y,s,nf,k){
+  ctx.save(); ctx.translate(x,y); ctx.scale(s,s);
+  ctx.fillStyle='rgba(0,0,0,0.18)'; ctx.beginPath(); ctx.ellipse(10,4,40,10,0,0,6.29); ctx.fill();
+  ctx.fillStyle=rgba(shade(hex2rgb('#6b4a2c'),nf)); ctx.fillRect(-6,-50,12,52);
+  let leaf=hex2rgb(['#4e8f3a','#3f8234','#c47a2a','#5b6d5a'][G.season]); leaf=shade(leaf,nf);
+  const sway=Math.sin(G.time*50+k)*2*G.wind;
+  for(let b=0;b<5;b++){ const bx=[-22,18,-6,8,-2][b]+sway, by=[-70,-66,-96,-90,-60][b], r=[30,28,32,26,26][b];
+    const g=ctx.createRadialGradient(bx-r*0.3,by-r*0.3,2,bx,by,r); g.addColorStop(0,rgba(shade(leaf,1.25))); g.addColorStop(1,rgba(shade(leaf,0.75)));
+    ctx.fillStyle=g; ctx.beginPath(); ctx.arc(bx,by,r,0,6.29); ctx.fill();
+    if(G.season===3){ ctx.fillStyle='rgba(240,246,250,0.8)'; ctx.beginPath(); ctx.ellipse(bx,by-r*0.55,r*0.7,r*0.25,0,0,6.29); ctx.fill(); } }
+  ctx.restore();
+}
+
+// ---------- farm tiles ----------
+function soilColor(p){
+  // healthy soil = dark rich brown; poor = pale dusty tan; tilled = lighter raw
+  const h=p.soil/100;
+  let c=mix([176,146,104],[62,40,24],smooth(0.1,0.95,h));
+  c=mix(c,[40,30,22],clamp(p.moisture/100,0,1)*0.35);
+  if(p.tilled>0) c=mix(c,[120,86,56],p.tilled*0.5);
+  if(G.season===3) c=mix(c,[235,240,245],0.55*clamp(1-p.residue/60,0,1));
+  return c;
+}
+function diamond(cx,cy,w,h){ ctx.beginPath(); ctx.moveTo(cx,cy-h/2); ctx.lineTo(cx+w/2,cy); ctx.lineTo(cx,cy+h/2); ctx.lineTo(cx-w/2,cy); ctx.closePath(); }
+function drawFieldBase(t){
+  const dl=daylight(t);
+  // farm border / edge thickness
+  const a=iso(-0.35,-0.35), b=iso(COLS+0.35,-0.35), c=iso(COLS+0.35,ROWS+0.35), d=iso(-0.35,ROWS+0.35);
+  ctx.fillStyle='rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.moveTo(a.x+10,a.y+16); ctx.lineTo(b.x+10,b.y+16); ctx.lineTo(c.x+10,c.y+16); ctx.lineTo(d.x+10,d.y+16); ctx.closePath(); ctx.fill();
+  ctx.fillStyle='#4a3522'; ctx.beginPath(); ctx.moveTo(d.x,d.y); ctx.lineTo(c.x,c.y); ctx.lineTo(c.x,c.y+14); ctx.lineTo(d.x,d.y+14); ctx.closePath(); ctx.fill();
+  ctx.fillStyle='#5a4129'; ctx.beginPath(); ctx.moveTo(b.x,b.y); ctx.lineTo(c.x,c.y); ctx.lineTo(c.x,c.y+14); ctx.lineTo(b.x,b.y+14); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.lineTo(c.x,c.y); ctx.lineTo(d.x,d.y); ctx.closePath(); ctx.fillStyle='#3a2a1a'; ctx.fill();
+}
+function drawPlot(p,t){
+  const c=iso(p.i+0.5,p.j+0.5);
+  const dl=daylight(t);
+  let col=soilColor(p);
+  const hov=G.hover===p;
+  diamond(c.x,c.y,TW-2,TH-1); 
+  const g=ctx.createLinearGradient(c.x,c.y-TH/2,c.x,c.y+TH/2); g.addColorStop(0,rgba(shade(col,1.08))); g.addColorStop(1,rgba(shade(col,0.88)));
+  ctx.fillStyle=g; ctx.fill();
+  ctx.save(); diamond(c.x,c.y,TW-2,TH-1); ctx.clip();
+  // soil texture speckles
+  for(let k=0;k<14;k++){ const x=c.x+(hash(p.i*7+k,p.j*3+k)-0.5)*(TW-10), y=c.y+(hash(k,p.i+p.j*13+k)-0.5)*(TH-8);
+    ctx.fillStyle=rgba(shade(col,hash(k,p.i*3+p.j)>0.5?0.75:1.2),0.5); ctx.beginPath(); ctx.ellipse(x,y,1.5+hash(k,p.j)*2,1,0,0,6.29); ctx.fill(); }
+  // worms / crumb hints on healthy soil
+  if(p.worms>55){ ctx.strokeStyle='rgba(190,120,110,0.35)'; ctx.lineWidth=1.2; for(let k=0;k<2;k++){const x=c.x+(hash(k,p.i+40)-0.5)*50, y=c.y+(hash(p.j+40,k)-0.5)*24; ctx.beginPath(); ctx.moveTo(x,y); ctx.quadraticCurveTo(x+4,y-3,x+8,y); ctx.stroke();} }
+  // furrow lines if tilled
+  if(p.tilled>0){ ctx.strokeStyle=rgba(shade(col,0.6),0.6*p.tilled); ctx.lineWidth=2; for(let k=-2;k<=2;k++){ ctx.beginPath(); ctx.moveTo(c.x-TW/2, c.y+k*9+TW/4*0); ctx.lineTo(c.x, c.y+k*9+TH/2); ctx.stroke(); ctx.beginPath(); ctx.moveTo(c.x, c.y+k*9+TH/2); ctx.lineTo(c.x+TW/2,c.y+k*9); ctx.stroke(); } }
+  // residue / stubble
+  drawResidue(p,c);
+  ctx.restore();
+  // tile edge
+  diamond(c.x,c.y,TW-2,TH-1); ctx.strokeStyle='rgba(20,12,6,0.28)'; ctx.lineWidth=1; ctx.stroke();
+  // wet sheen
+  if(p.moisture>80){ diamond(c.x,c.y,TW-2,TH-1); ctx.fillStyle='rgba(120,170,220,'+(p.moisture-80)/20*0.12+')'; ctx.fill(); }
+  // panel shade on ground
+  if(p.shade>0.05){ diamond(c.x,c.y,TW-2,TH-1); ctx.fillStyle='rgba(10,20,50,'+(p.shade*0.38)+')'; ctx.fill(); }
+  if(hov){ diamond(c.x,c.y,TW-2,TH-1); ctx.strokeStyle='rgba(255,240,180,0.95)'; ctx.lineWidth=2.5; ctx.stroke(); ctx.fillStyle='rgba(255,240,180,0.10)'; ctx.fill(); }
+}
+function drawResidue(p,c){
+  const n=Math.round(p.residue/100*46);
+  for(let k=0;k<n;k++){
+    const x=c.x+(hash(p.i*11+k,p.j*5+7)-0.5)*(TW-14), y=c.y+(hash(k*3+p.j,p.i*2+k)-0.5)*(TH-8);
+    const a=hash(k,p.i+p.j)*3.14; const len=5+hash(k*2,p.j)*7;
+    let col= G.season===3? mix([214,190,120],[235,240,245],0.3) : mix([222,192,110],[170,140,70],hash(k,p.i));
+    if(p.grazed>5) col=mix(col,[120,100,60],0.25);
+    ctx.strokeStyle=rgba(col,0.9); ctx.lineWidth=1.6; ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x+Math.cos(a)*len, y+Math.sin(a)*len*0.5); ctx.stroke();
+  }
+  // standing stubble stubs
+  const stubs=Math.round(p.residue/100*14);
+  for(let k=0;k<stubs;k++){ const x=c.x+(hash(p.i*5+k+90,p.j+k)-0.5)*(TW-20), y=c.y+(hash(k+90,p.i*3+p.j)-0.5)*(TH-10);
+    ctx.strokeStyle='rgba(230,205,130,0.95)'; ctx.lineWidth=1.8; ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x+0.5,y-5); ctx.stroke(); }
+}
+
+// ---------- plants ----------
+function drawCrop(p,t){
+  if(!p.crop)return; const c=iso(p.i+0.5,p.j+0.5); const cr=CROPS[p.crop.type]; const g=clamp(p.crop.g,0,1.25);
+  const dead=p.crop.dead; const health=p.crop.health;
+  const windS=Math.sin(t*60*0.0 + animT*1.8 + p.seedPhase)*G.wind;
+  if(cr.kind==='grain'||cr.kind==='tall'||p.crop.type==='rye'){
+    let base=hex2rgb(cr.color);
+    if(p.crop.type==='wheat'&&g>0.75&&!p.crop.dead) base=mix(base,[226,190,86],clamp((g-0.75)*3,0,1));
+    if(p.crop.dead) base=mix([176,146,84],[130,104,60],0.4); else base=mix(base,[150,140,70],(1-health)*0.7);
+    const cov=clamp(g*1.3,0.15,1);
+    ctx.save(); diamond(c.x,c.y,TW-6,TH-3); ctx.clip();
+    for(let k=0;k<26;k++){
+      const x=c.x+(hash(p.i*17+k,p.j*7+k*3)-0.5)*(TW-14)*cov - (1-cov)*0, y=c.y+(hash(k*5+p.j,p.i*3+k)-0.5)*(TH-8);
+      const rr2=(5+hash(k,p.i+p.j*2)*5)*(0.55+0.45*cov);
+      const cg=ctx.createRadialGradient(x-rr2*0.3,y-rr2*0.4,1,x,y,rr2);
+      cg.addColorStop(0,rgba(shade(base,1.22),0.95)); cg.addColorStop(1,rgba(shade(base,0.78),0.9));
+      ctx.fillStyle=cg; ctx.beginPath(); ctx.ellipse(x,y,rr2,rr2*0.55,0,0,6.29); ctx.fill();
+    }
+    if(p.shade>0.05){ diamond(c.x,c.y,TW-2,TH-1); ctx.fillStyle='rgba(10,20,50,'+(p.shade*0.3)+')'; ctx.fill(); }
+    ctx.restore();
+  }
+  const rows=[[-0.27,-0.12],[0,0.0],[0.27,0.12]];
+  for(let r=0;r<3;r++){
+    const bx=c.x+rows[r][0]*TW*0.95, by=c.y+rows[r][1]*TH*0.95+6;
+    for(let k=0;k<4;k++){
+      if((cr.kind==='grain'||p.crop.type==='rye') && !((k===1&&r===0)||(k===2&&r===2))) continue;
+      const off=(k-1.5)*9; const x=bx+off*0.95, y=by-off*0.25;
+      drawPlant(cr, p.crop.type, x, y, g, dead, health, windS, p.seedPhase+k+r*2, p);
+    }
+  }
+}
+function drawPlant(cr,type,x,y,g,dead,health,windS,ph,p){
+  const sway=windS*(3+g*5)+Math.sin(animT*2.2+ph)*1.2;
+  let col=hex2rgb(cr.color);
+  if(dead) col=mix([170,140,80],[120,95,55],0.4);
+  else col=mix(col,[150,140,70],(1-health)*0.7);
+  if(type==='wheat' && g>0.8 && !dead) col=mix(col,[220,185,80],(g-0.8)*4);
+  const H=(type==='corn'?70:type==='kale'?26:type==='clover'?16:type==='beans'?30:type==='rye'?28:26)*clamp(g*1.1,0.12,1.1);
+  ctx.save(); ctx.translate(x,y); ctx.scale(1.12,1.12);
+  if(type==='corn'){
+    ctx.strokeStyle=rgba(shade(col,0.9)); ctx.lineWidth=3.2; ctx.beginPath(); ctx.moveTo(0,0); ctx.quadraticCurveTo(sway*0.4,-H*0.5,sway,-H); ctx.stroke();
+    for(let l=0;l<4;l++){ const ly=-H*(0.25+l*0.18); const side=l%2?1:-1; ctx.fillStyle=rgba(shade(col,1.05)); ctx.beginPath(); ctx.moveTo(sway*0.3,ly); ctx.quadraticCurveTo(side*14+sway,ly-6,side*24+sway,ly+4); ctx.quadraticCurveTo(side*12+sway,ly+3,sway*0.3,ly+2); ctx.fill(); }
+    if(g>0.75&&!dead){ ctx.fillStyle='#e9c75a'; ctx.fillRect(-3+sway*0.6,-H*0.55,6,12); }
+    if(g>0.6){ ctx.strokeStyle=rgba(dead?[170,140,80]:[220,200,120]); ctx.lineWidth=1.2; for(let k=-2;k<=2;k++){ctx.beginPath(); ctx.moveTo(sway,-H); ctx.lineTo(sway+k*3,-H-7); ctx.stroke();} }
+  } else if(type==='wheat'||type==='rye'){
+    for(let b=0;b<4;b++){ const bs=(b-1.5)*2.2; ctx.strokeStyle=rgba(shade(col,0.9+b*0.08)); ctx.lineWidth=1.6; ctx.beginPath(); ctx.moveTo(bs,0); ctx.quadraticCurveTo(bs+sway*0.5,-H*0.55,bs+sway+(b-1.5)*3.2,-H); ctx.stroke();
+      if(g>0.45){ const hx=bs+sway+(b-1.5)*3.2, hy=-H; ctx.save(); ctx.translate(hx,hy); ctx.rotate(sway*0.03+ (b-1.5)*0.14);
+        ctx.fillStyle=rgba(dead?[160,130,75]: type==='rye'? mix(col,[190,200,120],0.5) : mix([150,180,80],[232,200,96],clamp((g-0.45)*2,0,1)));
+        for(let s=0;s<4;s++){ ctx.beginPath(); ctx.ellipse(0,-s*3.0,2.7,3.2,0,0,6.29); ctx.fill(); }
+        if(g>0.6&&!dead){ ctx.strokeStyle=rgba([240,220,150],0.8); ctx.lineWidth=0.8; for(let s=0;s<3;s++){ctx.beginPath(); ctx.moveTo(0,-s*3); ctx.lineTo((s%2?4:-4),-s*3-7); ctx.stroke();} }
+        ctx.restore(); } }
+  } else if(type==='beans'){
+    ctx.strokeStyle=rgba(shade(col,0.8)); ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(sway*0.5,-H); ctx.stroke();
+    for(let l=0;l<5;l++){ const a=l*1.3+ph; const lx=Math.cos(a)*H*0.45+sway*0.5, ly=-H*0.3-l*H*0.13+Math.sin(a)*3; ctx.fillStyle=rgba(shade(col,0.9+l*0.05)); ctx.beginPath(); ctx.ellipse(lx,ly,H*0.28,H*0.16,a*0.3,0,6.29); ctx.fill(); }
+    if(g>0.85&&!dead){ ctx.fillStyle='#d9c26a'; ctx.fillRect(2+sway*0.5,-H*0.5,2,7); ctx.fillRect(-4+sway*0.5,-H*0.7,2,7);}    
+  } else if(type==='kale'){
+    for(let l=0;l<6;l++){ const a=-Math.PI+ l*Math.PI/5 + sway*0.02; const L=H*(0.8+ (l%2)*0.2); ctx.fillStyle=rgba(shade(col,0.85+(l%3)*0.12)); ctx.beginPath(); ctx.moveTo(0,0);
+      ctx.quadraticCurveTo(Math.cos(a)*L*0.6-4, Math.sin(a)*L*0.8, Math.cos(a)*L, Math.sin(a)*L); ctx.quadraticCurveTo(Math.cos(a)*L*0.6+5, Math.sin(a)*L*0.6, 0,0); ctx.fill(); }
+  } else if(type==='clover'){
+    for(let l=0;l<5;l++){ const a=l*1.26+ph; const lx=Math.cos(a)*7+sway*0.3, ly=-H*0.5+Math.sin(a)*3; ctx.fillStyle=rgba(shade(col,0.9+(l%2)*0.2));
+      for(let q=0;q<3;q++){ const qa=q*2.09; ctx.beginPath(); ctx.arc(lx+Math.cos(qa)*2.6, ly+Math.sin(qa)*1.8, 2.8*clamp(g,0.3,1),0,6.29); ctx.fill(); } }
+    if(g>0.85&&!dead){ ctx.fillStyle='#f0b3d0'; for(let l=0;l<3;l++){ ctx.beginPath(); ctx.arc((l-1)*6+sway*0.3,-H-3-l%2*3,3,0,6.29); ctx.fill(); } }
+  }
+  ctx.restore();
+}
+
+
+// ---------- explanation pop-ups (each shown once) ----------
+const EXPLAIN={
+  planted:{title:'Both farms are planted', lines:[
+    'Both farms are planted with the same crop mix.',
+    'Both farms pay for the opening seed.',
+    'From here, both farms start even, so you can compare them.']},
+  solar:{title:'The solar panels are producing', lines:[
+    'The ZOX farm sells the power from its solar panels.',
+    'That money is solar income, shown on the comparison.',
+    'The 24 panels cost $2,160, paid at the end of Spring.',
+    'The standard farm has no solar panels and no solar income.']},
+  harvest:{title:'First harvest', lines:[
+    'Ripe crops are harvested and sold.',
+    'The money goes into harvest income.',
+    'Compare the harvest income of the two farms.']},
+  animals:{title:'The animals arrived', lines:[
+    'At the end of the season, after the harvest,',
+    'hens and sheep arrived to eat the spent crops.',
+    'Their animal owner pays the ZOX farm while they eat.',
+    'Their manure is free fertilizer for the soil.']},
+  inputs:{title:'Standard farm inputs', lines:[
+    'At the end of the season, the standard farm pays for',
+    'seed, fertilizer, nitrogen, and pesticides.',
+    'The ZOX farm pays the same for seed, but its fertilizer',
+    'is free, from the animals, with no nitrogen or pesticides.']},
+  winter:{title:'Winter begins', lines:[
+    'In winter, most crops die back.',
+    'Winter rye can keep growing and cover the ground.',
+    'Covered ground protects the soil through the winter.']},
+};
+function queueExplain(id){ if(!G.started) return; G.explainSeen=G.explainSeen||{}; G.explainQueue=G.explainQueue||[];
+  if(G.explainSeen[id]) return; G.explainSeen[id]=true; G.explainQueue.push(id); }
+function arrivalMsgShowing(){ const m=G.msg[0]; return !!(m && G.animalLog.length && m.t===G.animalLog[G.animalLog.length-1].msg); }
+function explainHolding(){ return !!(G.explain || (G.explainQueue && G.explainQueue.length)); }
+function updateExplain(dt){
+  if(G.explain || !G.explainQueue || !G.explainQueue.length) return;
+  if(G.yearSummary || G.ended || G.plantingDay) return;
+  if(arrivalMsgShowing()){ // let the animal arrival message finish first
+    for(const m of G.msg) m.life-=dt; G.msg=G.msg.filter(m=>m.life>0);
+    if(arrivalMsgShowing()) return;
+  }
+  G.explain=G.explainQueue.shift();
+}
+function closeExplain(){ G.explain=null; }
+function wrapText(text,maxW){ const words=text.split(' '), out=[]; let cur='';
+  for(const w of words){ const t=cur?cur+' '+w:w; if(ctx.measureText(t).width>maxW && cur){ out.push(cur); cur=w; } else cur=t; }
+  if(cur) out.push(cur); return out; }
+function drawExplain(){
+  if(!G.explain || !G.started || G.ended || G.yearSummary) return;
+  const e=EXPLAIN[G.explain];
+  ctx.save();
+  ctx.fillStyle='rgba(6,10,14,0.35)'; ctx.fillRect(-400,-400,DW+800,DH+800);
+  // sit between the left guide and the right comparison, so the comparison numbers stay visible
+  const w=640, x=330;
+  ctx.font='21px "Trebuchet MS",sans-serif';
+  const lines=[]; for(const l of e.lines) for(const q of wrapText(l,w-70)) lines.push(q);
+  const h=110+lines.length*34+80, y=(DH-h)/2+10;
+  panel(x,y,w,h,22,0.92);
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle='#ffe9b0'; ctx.font='bold 34px Georgia, serif'; ctx.fillText(e.title,x+w/2,y+52);
+  ctx.fillStyle='#fff'; ctx.font='21px "Trebuchet MS",sans-serif';
+  lines.forEach((l,k)=>ctx.fillText(l,x+w/2,y+110+k*34));
+  ctx.fillStyle='#ffe9b0'; ctx.font='17px "Trebuchet MS",sans-serif'; ctx.fillText('Click or press Enter to continue',x+w/2,y+h-36);
+  ctx.restore();
+}
+
+// ---------- solar panels ----------
+function drawPanelShadow(p,t){
+  if(!p.panel)return; const dl=daylight(t); if(dl<0.05)return;
+  const sv=shadowVec(t); const c=iso(p.i+0.5,p.j+0.5);
+  const top={x:c.x, y:c.y-62};
+  ctx.save();
+  ctx.fillStyle='rgba(8,14,40,'+(sv.alpha*0.55)+')';
+  // cast the panel rectangle along the shadow vector onto the ground plane
+  const w=TW*0.46, h=TH*0.42;
+  const ox=sv.dx*46, oy=sv.dy*46+18;
+  ctx.beginPath();
+  ctx.moveTo(c.x-w, c.y-h*0.2); ctx.lineTo(c.x+w, c.y-h*0.6);
+  ctx.lineTo(c.x+w+ox, c.y-h*0.6+oy+10); ctx.lineTo(c.x-w+ox, c.y-h*0.2+oy+10);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+function drawPanel(p,t){
+  if(!p.panel)return; const c=iso(p.i+0.5,p.j+0.5); const dl=daylight(t);
+  const s=sunPos(t);
+  ctx.save();
+  // posts
+  ctx.fillStyle='#7d848c'; ctx.fillRect(c.x-2,c.y-58,4,58);
+  ctx.fillStyle='#5e656c'; ctx.fillRect(c.x-26,c.y-34,3,30); ctx.fillRect(c.x+24,c.y-46,3,30);
+  // panel quad: tilted, faces south (down-left toward viewer)
+  const P=[{x:c.x-46,y:c.y-50},{x:c.x+40,y:c.y-72},{x:c.x+48,y:c.y-44},{x:c.x-38,y:c.y-22}];
+  // frame
+  ctx.beginPath(); P.forEach((q,k)=>k?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y)); ctx.closePath();
+  ctx.lineJoin='round'; ctx.strokeStyle='#b9c2cc'; ctx.lineWidth=5; ctx.stroke();
+  const pg=ctx.createLinearGradient(P[0].x,P[0].y,P[2].x,P[2].y);
+  const base=mix([18,34,78],[30,60,120],dl);
+  pg.addColorStop(0,rgba(shade(base,1.25))); pg.addColorStop(0.5,rgba(base)); pg.addColorStop(1,rgba(shade(base,0.8)));
+  ctx.fillStyle=pg; ctx.fill();
+  // cells
+  ctx.save(); ctx.clip();
+  ctx.strokeStyle='rgba(150,190,240,0.28)'; ctx.lineWidth=1;
+  for(let k=1;k<6;k++){ const f=k/6; const a={x:lerp(P[0].x,P[1].x,f),y:lerp(P[0].y,P[1].y,f)}, b={x:lerp(P[3].x,P[2].x,f),y:lerp(P[3].y,P[2].y,f)}; ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke(); }
+  for(let k=1;k<3;k++){ const f=k/3; const a={x:lerp(P[0].x,P[3].x,f),y:lerp(P[0].y,P[3].y,f)}, b={x:lerp(P[1].x,P[2].x,f),y:lerp(P[1].y,P[2].y,f)}; ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke(); }
+  // sky reflection sheen moves with sun
+  const sh=lerp(-0.3,1.3,s.f);
+  const rg=ctx.createLinearGradient(P[0].x,0,P[1].x,0); rg.addColorStop(clamp(sh-0.2,0,1),rgba([255,255,255],0)); rg.addColorStop(clamp(sh,0,1),rgba([220,240,255],0.28*dl+0.05)); rg.addColorStop(clamp(sh+0.2,0,1),rgba([255,255,255],0));
+  ctx.fillStyle=rg; ctx.fillRect(c.x-50,c.y-80,100,70);
+  if(G.season===3){ ctx.fillStyle='rgba(240,246,252,0.55)'; ctx.beginPath(); ctx.moveTo(P[0].x,P[0].y); ctx.lineTo(P[1].x,P[1].y); ctx.lineTo(lerp(P[1].x,P[2].x,0.4),lerp(P[1].y,P[2].y,0.4)); ctx.lineTo(lerp(P[0].x,P[3].x,0.4),lerp(P[0].y,P[3].y,0.4)); ctx.fill(); }
+  ctx.restore();
+  ctx.restore();
+}
+
+// ---------- animals ----------
+function drawAnimal(a,t){
+  const c=iso(a.x,a.y); const dl=daylight(t);
+  ctx.save(); ctx.translate(c.x,c.y);
+  ctx.fillStyle='rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.ellipse(2,2,a.type==='chicken'?11:18,4,0,0,6.29); ctx.fill();
+  ctx.scale(a.dir*1.55,1.55);
+  const walk=a.state==='walk'? Math.sin(a.ph) : 0;
+  const peck=a.state==='eat'? Math.max(0,Math.sin(a.ph*2.5)) : 0;
+  if(a.type==='chicken'){
+    // legs
+    ctx.strokeStyle='#d9a13b'; ctx.lineWidth=1.6; ctx.beginPath(); ctx.moveTo(-2,-5); ctx.lineTo(-2+walk*2,0); ctx.moveTo(2,-5); ctx.lineTo(2-walk*2,0); ctx.stroke();
+    // tail
+    ctx.fillStyle='#8a4a22'; ctx.beginPath(); ctx.moveTo(-8,-12); ctx.quadraticCurveTo(-18,-22,-14,-10); ctx.quadraticCurveTo(-12,-8,-7,-8); ctx.fill();
+    // body
+    const bg=ctx.createRadialGradient(-2,-14,2,0,-11,12); bg.addColorStop(0,'#d98a4a'); bg.addColorStop(1,'#a8552a');
+    ctx.fillStyle=bg; ctx.beginPath(); ctx.ellipse(0,-11,10,7.5,-0.1,0,6.29); ctx.fill();
+    ctx.fillStyle='#c9703a'; ctx.beginPath(); ctx.ellipse(-3,-12,6,4,0.3,0,6.29); ctx.fill();
+    // head (pecks down)
+    const hx=8+peck*5, hy=-19+peck*13;
+    ctx.fillStyle='#b8602f'; ctx.beginPath(); ctx.moveTo(4,-14); ctx.quadraticCurveTo(hx-2,hy+4,hx,hy); ctx.lineWidth=4; ctx.strokeStyle='#b8602f'; ctx.stroke();
+    ctx.fillStyle='#c9703a'; ctx.beginPath(); ctx.arc(hx,hy,4.2,0,6.29); ctx.fill();
+    ctx.fillStyle='#d63a2a'; ctx.beginPath(); ctx.arc(hx-0.5,hy-4,2,0,6.29); ctx.fill(); ctx.beginPath(); ctx.ellipse(hx+1,hy+3.5,1.3,2,0,0,6.29); ctx.fill();
+    ctx.fillStyle='#e8b23a'; ctx.beginPath(); ctx.moveTo(hx+3.5,hy-0.5); ctx.lineTo(hx+8,hy+1); ctx.lineTo(hx+3.5,hy+2); ctx.fill();
+    ctx.fillStyle='#111'; ctx.beginPath(); ctx.arc(hx+1.5,hy-1,1,0,6.29); ctx.fill();
+  } else {
+    // sheep
+    ctx.strokeStyle='#3a3330'; ctx.lineWidth=2.2; ctx.beginPath(); ctx.moveTo(-8,-8); ctx.lineTo(-8+walk*3,0); ctx.moveTo(-3,-8); ctx.lineTo(-3-walk*2,0); ctx.moveTo(6,-8); ctx.lineTo(6+walk*2,0); ctx.moveTo(10,-8); ctx.lineTo(10-walk*3,0); ctx.stroke();
+    // wool body
+    const wg=ctx.createRadialGradient(-4,-20,3,0,-16,20); wg.addColorStop(0,'#ffffff'); wg.addColorStop(1,'#d9d4c8');
+    ctx.fillStyle=wg; ctx.beginPath();
+    for(let k=0;k<9;k++){ const an=k/9*6.28; const rx=16, ry=10; const px=Math.cos(an)*rx, py=-16+Math.sin(an)*ry; ctx.moveTo(px+5.5,py); ctx.arc(px,py,5.5,0,6.29);} ctx.fill();
+    ctx.beginPath(); ctx.ellipse(0,-16,16,10.5,0,0,6.29); ctx.fill();
+    // head
+    const hx=17+peck*3, hy=-19+peck*12;
+    ctx.fillStyle='#3b3431'; ctx.beginPath(); ctx.ellipse(hx,hy,6.5,5,0.3,0,6.29); ctx.fill();
+    ctx.fillStyle='#efe9dc'; ctx.beginPath(); ctx.arc(hx-3,hy-4,4,0,6.29); ctx.fill();
+    ctx.fillStyle='#3b3431'; ctx.beginPath(); ctx.ellipse(hx-5,hy-1,3.5,1.8,-0.4,0,6.29); ctx.fill();
+    ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(hx+2,hy-1.5,1.1,0,6.29); ctx.fill();
+  }
+  ctx.restore();
+  if(a.state==='eat' && rnd()<0.02){}
+}
+
+// ---------- weather particles ----------
+let rainDrops=[];
+function drawWeather(dt){
+  if(G.rain>0.02){
+    const snow=G.weather==='snow'||G.season===3;
+    const want=Math.round(G.rain*(snow?220:380));
+    while(rainDrops.length<want) rainDrops.push({x:rnd()*(DW+400)-200,y:rnd()*DH,v:snow?40+rnd()*40:600+rnd()*300,l:snow?2:10+rnd()*12,ph:rnd()*6});
+    if(rainDrops.length>want) rainDrops.length=want;
+    ctx.save();
+    for(const d of rainDrops){
+      d.y+=d.v*dt; d.x+= (snow? Math.sin(animT*1.5+d.ph)*20 : 60*G.wind)*dt;
+      if(d.y>DH){ d.y=-10; d.x=rnd()*(DW+400)-200; if(!snow && rnd()<0.3){ G.particles.push({x:d.x,y:DH-rnd()*200,vx:0,vy:0,life:0.3,max:0.3,kind:'splash',r:2,rot:0}); } }
+      if(snow){ ctx.fillStyle='rgba(255,255,255,0.85)'; ctx.beginPath(); ctx.arc(d.x,d.y,d.l,0,6.29); ctx.fill(); }
+      else { ctx.strokeStyle='rgba(190,215,245,0.45)'; ctx.lineWidth=1.2; ctx.beginPath(); ctx.moveTo(d.x,d.y); ctx.lineTo(d.x-2,d.y+d.l); ctx.stroke(); }
+    }
+    ctx.restore();
+    if(!snow){ ctx.fillStyle='rgba(60,80,110,'+(G.rain*0.12)+')'; ctx.fillRect(-400,-400,DW+800,DH+800); }
+  } else rainDrops.length=0;
+}
+function drawParticles(){
+  for(const q of G.particles){ const a=clamp(q.life/q.max,0,1);
+    if(q.kind==='straw'){ ctx.save(); ctx.translate(q.x,q.y); ctx.rotate(q.rot); ctx.strokeStyle='rgba(226,196,112,'+a+')'; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(-4,0); ctx.lineTo(4,0); ctx.stroke(); ctx.restore(); }
+    else if(q.kind==='seed'){ ctx.fillStyle='rgba(200,170,90,'+a+')'; ctx.beginPath(); ctx.arc(q.x,q.y,q.r*0.7,0,6.29); ctx.fill(); }
+    else if(q.kind==='leaf'){ ctx.fillStyle='rgba(110,180,80,'+a+')'; ctx.beginPath(); ctx.ellipse(q.x,q.y,q.r,q.r*0.5,q.rot,0,6.29); ctx.fill(); }
+    else if(q.kind==='dust'){ ctx.fillStyle='rgba(170,140,100,'+(a*0.6)+')'; ctx.beginPath(); ctx.arc(q.x,q.y,q.r*2.2*(1.3-a),0,6.29); ctx.fill(); }
+    else if(q.kind==='water'){ ctx.fillStyle='rgba(120,190,255,'+a+')'; ctx.beginPath(); ctx.arc(q.x,q.y,q.r*0.8,0,6.29); ctx.fill(); }
+    else if(q.kind==='spark'){ ctx.fillStyle='rgba(255,240,160,'+a+')'; ctx.fillRect(q.x,q.y,3,3); }
+    else if(q.kind==='crumb'){ ctx.fillStyle='rgba(220,190,110,'+a+')'; ctx.beginPath(); ctx.arc(q.x,q.y,q.r,0,6.29); ctx.fill(); }
+    else if(q.kind==='splash'){ ctx.strokeStyle='rgba(200,225,255,'+a+')'; ctx.beginPath(); ctx.ellipse(q.x,q.y,q.r*(1.3-a)*3,q.r*(1.3-a),0,0,6.29); ctx.stroke(); }
+  }
+  ctx.textAlign='center'; ctx.font='bold 16px "Trebuchet MS",sans-serif';
+  for(const f of G.floaters){ const a=clamp(f.life/1.2,0,1); ctx.lineWidth=3; ctx.strokeStyle='rgba(0,0,0,'+a*0.6+')'; ctx.strokeText(f.t,f.x,f.y); ctx.fillStyle=f.col; ctx.globalAlpha=a; ctx.fillText(f.t,f.x,f.y); ctx.globalAlpha=1; }
+}
+// ambient: pollen / fireflies / leaves
+let amb=[];
+function drawAmbient(dt,t){
+  const dl=daylight(t);
+  if(amb.length<70) amb.push({x:rnd()*DW,y:300+rnd()*500,ph:rnd()*6,k:rnd()});
+  for(const a of amb){
+    a.x+= (10+Math.sin(animT*0.7+a.ph)*12)*dt; a.y+= Math.cos(animT*0.9+a.ph)*8*dt - (G.season===2?6*dt:0);
+    if(a.x>DW+20)a.x=-20; if(a.y>DH)a.y=300; if(a.y<250)a.y=DH;
+    if(dl<0.2 && G.season!==3){ const gl=0.4+0.6*Math.sin(animT*3+a.ph*4); const r=ctx.createRadialGradient(a.x,a.y,0,a.x,a.y,10); r.addColorStop(0,'rgba(220,255,120,'+(0.8*Math.max(0,gl)*(0.2-dl)/0.2)+')'); r.addColorStop(1,'rgba(220,255,120,0)'); ctx.fillStyle=r; ctx.fillRect(a.x-10,a.y-10,20,20); }
+    else if(G.season===2){ ctx.save(); ctx.translate(a.x,a.y); ctx.rotate(animT+a.ph); ctx.fillStyle=rgba(mix([210,120,40],[170,70,30],a.k),0.8); ctx.beginPath(); ctx.ellipse(0,0,4,2,0,0,6.29); ctx.fill(); ctx.restore(); }
+    else if(G.season!==3){ ctx.fillStyle='rgba(255,250,200,'+(0.35*dl)+')'; ctx.beginPath(); ctx.arc(a.x,a.y,1.4,0,6.29); ctx.fill(); }
+  }
+  // birds
+  if(dl>0.2){ ctx.strokeStyle='rgba(30,30,40,0.7)'; ctx.lineWidth=1.6; for(const b of G.birds){ b.x+=b.v*dt; if(b.x>DW+30)b.x=-30; const f=Math.sin(animT*8+b.ph)*4; ctx.beginPath(); ctx.moveTo(b.x-7,b.y+f); ctx.quadraticCurveTo(b.x-3,b.y-3,b.x,b.y); ctx.quadraticCurveTo(b.x+3,b.y-3,b.x+7,b.y+f); ctx.stroke(); } }
+}
+function drawLightOverlay(t){
+  const dl=daylight(t);
+  // night tint
+  if(dl<1){ ctx.fillStyle='rgba(14,20,60,'+((1-dl)*0.55)+')'; ctx.fillRect(-400,-400,DW+800,DH+800); }
+  // golden hour warmth
+  const gold=Math.max(smooth(0.22,0.28,t)*(1-smooth(0.32,0.4,t)), smooth(0.66,0.75,t)*(1-smooth(0.8,0.86,t)));
+  if(gold>0){ ctx.fillStyle='rgba(255,150,60,'+(gold*0.16)+')'; ctx.fillRect(-400,-400,DW+800,DH+800); }
+  // sun light rays at golden hour
+  if(gold>0.05){ const s=sunPos(t); ctx.save(); ctx.globalCompositeOperation='lighter'; for(let k=0;k<6;k++){ const ang=Math.PI/2 + (k-2.5)*0.18 + Math.sin(animT*0.2)*0.05; ctx.fillStyle='rgba(255,210,140,'+(gold*0.05)+')'; ctx.beginPath(); ctx.moveTo(s.x,s.y); ctx.lineTo(s.x+Math.cos(ang-0.03)*1600,s.y+Math.sin(ang-0.03)*1600); ctx.lineTo(s.x+Math.cos(ang+0.03)*1600,s.y+Math.sin(ang+0.03)*1600); ctx.fill(); } ctx.restore(); }
+  // vignette
+  const v=ctx.createRadialGradient(DW/2,DH/2,DH*0.45,DW/2,DH/2,DH*1.0); v.addColorStop(0,'rgba(0,0,0,0)'); v.addColorStop(1,'rgba(0,0,0,0.38)'); ctx.fillStyle=v; ctx.fillRect(-400,-400,DW+800,DH+800);
+}
+
+// ============================================================
+// UI
+// ============================================================
+function rr(x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
+function panel(x,y,w,h,r=12,a=0.62){ ctx.save(); ctx.shadowColor='rgba(0,0,0,0.35)'; ctx.shadowBlur=14; ctx.shadowOffsetY=4; rr(x,y,w,h,r); ctx.fillStyle='rgba(22,26,24,'+a+')'; ctx.fill(); ctx.restore(); rr(x,y,w,h,r); ctx.strokeStyle='rgba(255,240,210,0.18)'; ctx.lineWidth=1; ctx.stroke(); }
+function icon(kind,x,y,s){
+  ctx.save(); ctx.translate(x,y); ctx.scale(s,s); ctx.lineCap='round';
+  if(kind==='eye'){ ctx.strokeStyle='#fff'; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(-12,0); ctx.quadraticCurveTo(0,-11,12,0); ctx.quadraticCurveTo(0,11,-12,0); ctx.stroke(); ctx.fillStyle='#9fd3ff'; ctx.beginPath(); ctx.arc(0,0,4,0,6.29); ctx.fill(); }
+  else if(kind==='seed'){ ctx.fillStyle='#d8b46a'; ctx.beginPath(); ctx.ellipse(0,2,6,9,0.4,0,6.29); ctx.fill(); ctx.strokeStyle='#8fd06a'; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(0,-4); ctx.quadraticCurveTo(2,-10,8,-12); ctx.stroke(); }
+  else if(kind==='sickle'){ ctx.strokeStyle='#cfd6dc'; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(0,0,10,Math.PI*0.9,Math.PI*1.9); ctx.stroke(); ctx.strokeStyle='#a0703a'; ctx.lineWidth=3; ctx.beginPath(); ctx.moveTo(-9,3); ctx.lineTo(-4,13); ctx.stroke(); }
+  else if(kind==='panel'){ ctx.fillStyle='#1d3a80'; ctx.strokeStyle='#c9d2dc'; ctx.lineWidth=2; ctx.beginPath(); ctx.moveTo(-12,-4); ctx.lineTo(8,-10); ctx.lineTo(12,4); ctx.lineTo(-8,10); ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.strokeStyle='rgba(160,200,255,0.6)'; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(-2,-7); ctx.lineTo(2,7); ctx.moveTo(-10,3); ctx.lineTo(10,-3); ctx.stroke(); }
+  else if(kind==='hen'){ ctx.fillStyle='#c9703a'; ctx.beginPath(); ctx.ellipse(-1,2,9,6,0,0,6.29); ctx.fill(); ctx.beginPath(); ctx.arc(7,-5,4,0,6.29); ctx.fill(); ctx.fillStyle='#d63a2a'; ctx.beginPath(); ctx.arc(7,-9,2,0,6.29); ctx.fill(); ctx.fillStyle='#e8b23a'; ctx.beginPath(); ctx.moveTo(10,-5); ctx.lineTo(14,-4); ctx.lineTo(10,-3); ctx.fill(); ctx.fillStyle='#8a4a22'; ctx.beginPath(); ctx.moveTo(-8,-1); ctx.lineTo(-14,-8); ctx.lineTo(-9,3); ctx.fill(); }
+  else if(kind==='drop'){ ctx.fillStyle='#6cc0ff'; ctx.beginPath(); ctx.moveTo(0,-12); ctx.quadraticCurveTo(9,-1,7,5); ctx.arc(0,5,7,0,Math.PI); ctx.quadraticCurveTo(-9,-1,0,-12); ctx.fill(); }
+  else if(kind==='plow'){ ctx.strokeStyle='#c9a27a'; ctx.lineWidth=3; ctx.beginPath(); ctx.moveTo(-10,-10); ctx.lineTo(4,6); ctx.stroke(); ctx.fillStyle='#9aa3aa'; ctx.beginPath(); ctx.moveTo(0,4); ctx.lineTo(12,8); ctx.lineTo(6,13); ctx.closePath(); ctx.fill(); ctx.strokeStyle='#ff6a5a'; ctx.lineWidth=2.5; ctx.beginPath(); ctx.moveTo(-11,11); ctx.lineTo(11,-11); ctx.stroke(); }
+  ctx.restore();
+}
+function avg(fn){let s=0;for(const p of G.plots)s+=fn(p);return s/G.plots.length;}
+const SHEET={w:640,h:560,y:120,lx:130,rx:830};
+const SLIDE={x0:250,len:250}; // offsets inside a sheet: track start and length
+let sliderDrag=null;
+const sliderHits=[];
+function sliderValueFromX(h,x){ return Math.round(clamp((x-h.x0)/h.len,0,1)*100); }
+function drawSlider(x0,y,len,v,editable){
+  const kx=x0+len*v/100;
+  rr(x0,y-6,len,12,6); ctx.fillStyle=editable?'rgba(255,255,255,0.18)':'rgba(255,255,255,0.10)'; ctx.fill();
+  if(v>0){ rr(x0,y-6,Math.max(12,len*v/100),12,6); ctx.fillStyle=editable?'#8fc45a':'#9a8a60'; ctx.fill(); }
+  ctx.beginPath(); ctx.arc(kx,y,editable?17:13,0,6.29);
+  ctx.fillStyle=editable?'#ffe27a':'#b9ad8a'; ctx.fill();
+  ctx.lineWidth=3; ctx.strokeStyle=editable?'#6b5420':'#6a6248'; ctx.stroke();
+}
+function drawSheet(x,y,title,sub,editable,shares){
+  const w=SHEET.w,h=SHEET.h;
+  panel(x,y,w,h,18,0.9);
+  rr(x,y,w,h,18); ctx.lineWidth=3; ctx.strokeStyle=editable?'rgba(170,220,110,0.8)':'rgba(230,200,140,0.6)'; ctx.stroke();
+  ctx.textBaseline='middle';
+  // header band
+  rr(x+3,y+3,w-6,84,16); ctx.fillStyle=editable?'rgba(90,130,50,0.55)':'rgba(130,100,50,0.5)'; ctx.fill();
+  ctx.textAlign='center'; ctx.fillStyle=editable?'#e8ffc8':'#ffe9b0'; ctx.font='bold 32px Georgia, serif'; ctx.fillText(title,x+w/2,y+36);
+  ctx.fillStyle='#fff'; ctx.font='17px "Trebuchet MS",sans-serif'; ctx.fillText(sub,x+w/2,y+68);
+  // column headings
+  const hy=y+112;
+  ctx.font='bold 15px "Trebuchet MS",sans-serif'; ctx.fillStyle='rgba(255,255,255,0.75)';
+  ctx.textAlign='left'; ctx.fillText('Crop',x+30,hy);
+  ctx.textAlign='center'; ctx.fillText(editable?'Move the slider':'Same as your ZOX farm',x+SLIDE.x0+SLIDE.len/2,hy);
+  ctx.fillText('Share of farm',x+w-85,hy);
+  ctx.strokeStyle='rgba(255,255,255,0.25)'; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(x+20,hy+16); ctx.lineTo(x+w-20,hy+16); ctx.stroke();
+  CROP_KEYS.forEach((k,i)=>{
+    const cr=CROPS[k], ry=y+156+i*56;
+    if(i%2===1){ ctx.fillStyle='rgba(255,255,255,0.05)'; ctx.fillRect(x+14,ry-26,w-28,52); }
+    ctx.fillStyle=cr.color; ctx.beginPath(); ctx.arc(x+36,ry,9,0,6.29); ctx.fill();
+    ctx.textAlign='left'; ctx.fillStyle='#fff'; ctx.font='bold 21px "Trebuchet MS",sans-serif'; ctx.fillText(cr.name,x+54,ry);
+    const x0=x+SLIDE.x0;
+    drawSlider(x0,ry,SLIDE.len,G.mix[k],editable);
+    if(editable) sliderHits.push({k,x0,len:SLIDE.len,y:ry,x:x0-22,top:ry-26,w:SLIDE.len+44,h:52});
+    ctx.textAlign='center'; ctx.fillStyle=editable?'#ffe27a':'#f0dcb0'; ctx.font='bold 26px "Trebuchet MS",sans-serif';
+    ctx.fillText(shares[k]+'%',x+w-85,ry);
+  });
+  const ty=y+156+6*56+4;
+  ctx.strokeStyle='rgba(255,255,255,0.35)'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(x+20,ty-26); ctx.lineTo(x+w-20,ty-26); ctx.stroke();
+  ctx.textAlign='left'; ctx.fillStyle='#fff'; ctx.font='bold 22px "Trebuchet MS",sans-serif'; ctx.fillText('Total',x+30,ty);
+  ctx.textAlign='center'; ctx.fillStyle='#9be07a'; ctx.font='bold 26px "Trebuchet MS",sans-serif'; ctx.fillText('100%',x+w-85,ty);
+}
+function drawSetup(){
+  sliderHits.length=0;
+  ctx.fillStyle='rgba(6,10,14,0.62)'; ctx.fillRect(-400,-400,DW+800,DH+800);
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle='#ffe9b0'; ctx.font='bold 38px Georgia, serif'; ctx.fillText('Choose your crops: your ZOX farm against a standard farm',DW/2,62);
+  ctx.fillStyle='#fff'; ctx.font='19px "Trebuchet MS",sans-serif'; ctx.fillText('Move the sliders on your ZOX farm. The standard farm gets the same percentages.',DW/2,98);
+  const shares=mixShares(), total=mixTotal();
+  drawSheet(SHEET.lx,SHEET.y,'Your ZOX farm','No-till, with solar panels and animals',true,shares);
+  drawSheet(SHEET.rx,SHEET.y,'Standard farm','Traditional farm: plowed, no solar, the game\'s model',false,shares);
+  // note under the sheets
+  ctx.textAlign='center'; ctx.font='17px "Trebuchet MS",sans-serif'; ctx.fillStyle='#dfeecf';
+  const note = 'When you raise one crop, the other crops go down, so the total stays 100%. Both farms plant this same mix.';
+  ctx.fillText(note,DW/2,SHEET.y+SHEET.h+28);
+  const bw=360,bh=62,bx=DW/2-bw/2,by=SHEET.y+SHEET.h+52;
+  rr(bx,by,bw,bh,31); ctx.fillStyle=total>0?'rgba(130,175,60,0.97)':'rgba(70,80,60,0.9)'; ctx.fill();
+  ctx.fillStyle='#fff'; ctx.font='bold 26px "Trebuchet MS",sans-serif'; ctx.fillText('Start the two years',bx+bw/2,by+bh/2+1);
+  if(total>0) uiHits.push({x:bx,y:by,w:bw,h:bh,fn:()=>{ if(plantByMix()>0) endPlantingDay(); }});
+}
+function coverPct(){ let cover=0; for(const p of G.plots) if(p.residue>15||(p.crop&&p.crop.g>0.3))cover++; return cover/G.plots.length*100; }
+const EXPENSE_RED='#ff6b6b';
+const EXPENSE_ROWS=['Seed cost','Fertilizer','Nitrogen','Pesticides','Solar cost'];
+function solarPaidOf(paid,cost){ return moneyText(paid)+(paid<cost?' of '+moneyText(cost):''); }
+function solarPaidText(){ const so=G.solar; if(!so) return '$0'; return solarPaidOf(so.paid,so.cost); }
+function drawCompareLive(){
+  const w=320, x=DW-w-16, y=96, h=640;
+  panel(x,y,w,h,14,0.84);
+  ctx.textBaseline='middle';
+  ctx.textAlign='left'; ctx.fillStyle='#ffe9b0'; ctx.font='bold 22px Georgia, serif'; ctx.fillText('ZOX farm vs standard farm',x+16,y+28);
+  const c1=x+196, c2=x+278;
+  ctx.textAlign='center'; ctx.font='bold 17px "Trebuchet MS",sans-serif';
+  ctx.fillStyle='#cfe8a0'; ctx.fillText('ZOX',c1,y+62);
+  ctx.fillStyle='#e6c98a'; ctx.fillText('Standard',c2,y+62);
+  const st=G.std, L=G.led;
+  const rows=[
+    ['Money', moneyText(G.money), moneyText(st.money), true],
+    ['Harvest income', moneyText(L.harvest), moneyText(st.harvestIncome)],
+    ['Seed cost', L.seed? moneyText(L.seed) : 'Free', st.inputs.seed? moneyText(st.inputs.seed) : 'Free'],
+    ['Fertilizer', 'Free', moneyText(st.inputs.fertilizer)],
+    ['Nitrogen', '$0', moneyText(st.inputs.nitrogen)],
+    ['Pesticides', '$0', moneyText(st.inputs.pesticides)],
+    ['Solar cost', solarPaidText(), '$0'],
+    ['Solar income', moneyText(L.solar||0), '$0'],
+    ['Soil health', Math.round(avg(p=>p.soil))+'%', Math.round(st.soil)+'%'],
+    ['Ground cover', Math.round(coverPct())+'%', Math.round(coverPct())+'%'],
+    ['Carbon credits', G.carbon.toFixed(1), '0'],
+    ['Animals', String(G.animals.length), '0'],
+  ];
+  rows.forEach((r,k)=>{ const ry=y+98+k*36;
+    if(r[3]){ ctx.fillStyle='rgba(255,255,255,0.07)'; rr(x+8,ry-17,w-16,34,8); ctx.fill(); }
+    ctx.textAlign='left'; ctx.fillStyle='#fff'; ctx.font=(r[3]?'bold ':'')+'18px "Trebuchet MS",sans-serif'; ctx.fillText(r[0],x+16,ry);
+    ctx.textAlign='center'; ctx.font='bold '+(r[3]?22:19)+'px "Trebuchet MS",sans-serif';
+    const exp=EXPENSE_ROWS.includes(r[0]);
+    ctx.fillStyle=exp?EXPENSE_RED:'#cfe8a0'; ctx.fillText(r[1],c1,ry); ctx.fillStyle=exp?EXPENSE_RED:'#e6c98a'; ctx.fillText(r[2],c2,ry); });
+  let fy=y+98+rows.length*36+4;
+  ctx.strokeStyle='rgba(255,255,255,0.25)'; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(x+16,fy-14); ctx.lineTo(x+w-16,fy-14); ctx.stroke();
+  ctx.textAlign='left'; ctx.font='15px "Trebuchet MS",sans-serif';
+  const foot=[
+   ['ZOX fertilizer is free, from the animals.','#cfe8a0'],
+   ['Standard inputs are charged each season end.','#e6c98a'],
+   ['Standard farm: the game\'s model, no solar.','rgba(255,255,255,0.75)'],
+   ['Input costs are game assumptions.','rgba(255,255,255,0.75)']];
+  foot.forEach((f,k)=>{ ctx.fillStyle=f[1]; ctx.fillText(f[0],x+16,fy+8+k*24); });
+}
+function drawYearSummary(){
+  if(!G.yearSummary || G.ended) return;
+  const r=G.yearSummary;
+  ctx.fillStyle='rgba(6,10,14,0.55)'; ctx.fillRect(-400,-400,DW+800,DH+800);
+  const w=860,h=650,x=(DW-w)/2,y=(DH-h)/2; panel(x,y,w,h,22,0.86);
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle='#ffe9b0'; ctx.font='bold 40px Georgia, serif'; ctx.fillText(r.yearLabel+' annual summary',DW/2,y+48);
+  drawCompareTable(r, x+20, y+96, w-40);
+  ctx.fillStyle='#ffe9b0'; ctx.font='16px "Trebuchet MS",sans-serif'; ctx.fillText('Click to continue to Year 2',DW/2,y+h-28);
+}
+function drawCompareTable(r,x,y,w){
+  const cols=[x+330, x+530, x+720];
+  ctx.textAlign='center'; ctx.font='bold 20px "Trebuchet MS",sans-serif';
+  ctx.fillStyle='#cfe8a0'; ctx.fillText('Your ZOX farm',cols[1],y);
+  ctx.fillStyle='#e6c98a'; ctx.fillText('Standard farm',cols[2],y);
+  const si=r.std.inputs;
+  const rows=[
+    ['Money', moneyText(r.money), moneyText(r.std.money)],
+    ['Harvest income', moneyText(r.harvest), moneyText(r.std.harvest)],
+    ['Seed cost', r.seed? moneyText(r.seed) : 'Free (opening seed)', r.std.seed? moneyText(r.std.seed) : 'Free (opening seed)'],
+    ['Fertilizer', 'Free, from the animals', moneyText(si.fertilizer)],
+    ['Nitrogen', '$0', moneyText(si.nitrogen)],
+    ['Pesticides', '$0', moneyText(si.pesticides)],
+    ['Solar cost', solarPaidOf(r.solarPaid, r.solarCost), '$0'],
+    ['Solar income', moneyText(r.solarIncome||0), '$0'],
+    ['Average soil health', Math.round(r.soil)+'%', Math.round(r.std.soil)+'%'],
+    ['Ground covered', Math.round(r.cover)+'%', Math.round(r.std.cover)+'%'],
+    ['Carbon credits', r.carbon.toFixed(1), '0'],
+    ['Animals on the farm', String(r.animals), '0'],
+  ];
+  rows.forEach((row,k)=>{ const yy=y+38+k*34;
+    if(k===0){ ctx.fillStyle='rgba(255,255,255,0.07)'; rr(x+24,yy-16,w-48,32,8); ctx.fill(); }
+    ctx.textAlign='left'; ctx.fillStyle='#fff'; ctx.font=(k===0?'bold ':'')+'19px "Trebuchet MS",sans-serif'; ctx.fillText(row[0],x+40,yy);
+    const exp=EXPENSE_ROWS.includes(row[0]);
+    ctx.textAlign='center'; ctx.fillStyle=exp?EXPENSE_RED:'#cfe8a0'; ctx.font='bold 20px "Trebuchet MS",sans-serif'; ctx.fillText(row[1],cols[1],yy);
+    ctx.fillStyle=exp?EXPENSE_RED:'#e6c98a'; ctx.fillText(row[2],cols[2],yy);
+  });
+  ctx.textAlign='left'; ctx.fillStyle='rgba(255,255,255,0.75)'; ctx.font='14px "Trebuchet MS",sans-serif';
+  ctx.fillText('Standard farm is the game\'s model of the same land: plowed each season, residue removed, inputs bought, no solar panels.',x+40,y+38+rows.length*34+4);
+  ctx.fillText('Standard input costs are game assumptions, charged at the end of each season.',x+40,y+38+rows.length*34+24);
+}
+function drawGuide(){
+  const x=16, y=96, w=300, h=512;
+  panel(x,y,w,h,14,0.96);
+  ctx.textAlign='left'; ctx.textBaseline='middle';
+  let yy=y+30;
+  const head=(t)=>{ yy+=8; ctx.fillStyle='#ffe9b0'; ctx.font='bold 17px "Trebuchet MS",sans-serif'; ctx.fillText(t,x+16,yy); yy+=25; };
+  const line=(t,col)=>{ ctx.fillStyle=col||'#fff'; ctx.font='15px "Trebuchet MS",sans-serif'; ctx.fillText(t,x+16,yy); yy+=21; };
+  ctx.fillStyle='#ffe9b0'; ctx.font='bold 22px Georgia, serif'; ctx.fillText('How the ZOX farm works',x+16,yy); yy+=30;
+  if(G.plantingDay){ line('Your ZOX farm plays against a','#cfe8a0'); line('standard farm with the same crops.','#cfe8a0'); }
+  else { line('The farm plants, replants and harvests','#cfe8a0'); line('itself. Just watch the seasons.','#cfe8a0'); }
+  head('Crops');
+  line('Seed costs $6 to $16 a plot.');
+  line('Ripe crops sell for $34 to $52 a plot.');
+  line('Growing crops earn carbon credits,');
+  line('$'+CARBON_PRICE+' each.');
+  head('Solar panels');
+  line('The ZOX farm buys and installs 24');
+  line('solar panels, $'+PANEL_COST+' each.');
+  line('Their shade means less evaporation.');
+  line('Crops cool the panels, so they make');
+  line('more power, which the farm sells.');
+  head('Animals');
+  line('Hens and sheep arrive at the end of');
+  line('each crop season, after the harvest.');
+  line('Their animal owner pays you while they eat');
+  line('the spent crops.');
+  line('Their manure is free fertilizer, so');
+  line('soil health gets better.');
+}
+function drawUI(){
+  uiHits.length=0;
+  // top bar
+  panel(16,14,DW-32,64,16,0.58);
+  ctx.textAlign='left'; ctx.textBaseline='middle';
+  ctx.fillStyle='#ffe9b0'; ctx.font='bold 24px Georgia, serif'; ctx.fillText('Operate a ZOX Farm',34,46);
+  const dayInSeason=(seasonDayClock)+1;
+  ctx.font='bold 18px "Trebuchet MS",sans-serif'; ctx.fillStyle='#fff';
+  const am=(G.msg[0]&&G.animalLog.length&&G.msg[0].t===G.animalLog[G.animalLog.length-1].msg)?G.animalLog[G.animalLog.length-1]:null;
+  ctx.fillText(G.ended?'Two years completed':am?('End of '+am.season+', Year '+am.year):SEASONS[G.season]+'  ·  Year '+G.year+'  ·  Day '+dayInSeason+'/'+DAYS_PER_SEASON, 290, 46);
+  const soil=avg(p=>p.soil);
+  const stat=(x,label,val,col,bar)=>{ ctx.fillStyle='rgba(255,255,255,0.7)'; ctx.font='13px "Trebuchet MS",sans-serif'; ctx.fillText(label,x,32); ctx.fillStyle=col; ctx.font='bold 21px "Trebuchet MS",sans-serif'; ctx.fillText(val,x,56);
+    if(bar!==undefined){ rr(x,68,110,4,2); ctx.fillStyle='rgba(255,255,255,0.15)'; ctx.fill(); rr(x,68,110*clamp(bar,0,1),4,2); ctx.fillStyle=col; ctx.fill(); } };
+  const hens=G.animals.filter(a=>a.type==='chicken').length, sheep=G.animals.filter(a=>a.type==='sheep').length;
+  stat(620,'MONEY','$'+Math.floor(G.money),'#ffe27a');
+  stat(760,'SOIL HEALTH',Math.round(soil)+'%', soil>65?'#9be07a':soil>40?'#f0d070':'#ff8a6a', soil/100);
+  stat(920,'CARBON CREDITS',G.carbon.toFixed(1),'#9be07a');
+  stat(1090,'FLOCK',hens+' hens · '+sheep+' sheep','#ffd6a8');
+  stat(1310,'SEASON',Math.min(G.seasonCount+1,TOTAL_SEASONS)+' of '+TOTAL_SEASONS,'#fff', (G.seasonCount+ (seasonDayClock)/DAYS_PER_SEASON)/TOTAL_SEASONS);
+  // pause / speed, small, top right
+  if(G.started && !G.ended){
+    const btns=[ {t:G.paused?'Play':'Pause',fn:()=>{G.paused=!G.paused;}}, {t:G.speed+'×',fn:()=>{G.speed=G.speed===1?2:G.speed===2?4:1;}} ];
+    btns.forEach((b,k)=>{ const x=1422+k*80, y=27; rr(x,y,72,38,12); ctx.fillStyle='rgba(255,255,255,0.10)'; ctx.fill(); rr(x,y,72,38,12); ctx.strokeStyle='rgba(255,240,210,0.25)'; ctx.stroke();
+      ctx.textAlign='center'; ctx.fillStyle='#fff'; ctx.font='bold 16px "Trebuchet MS",sans-serif'; ctx.fillText(b.t,x+36,y+20); uiHits.push({x,y,w:72,h:38,fn:b.fn}); });
+  }
+
+  if(G.started && !G.ended && !G.yearSummary) drawGuide();
+  // one short message, bottom centre, clear of both side panels
+  ctx.textAlign='center';
+  if(!G.ended && !G.yearSummary && G.msg.length){ const m=G.msg[0]; const a=clamp(m.life/1.2,0,1); ctx.globalAlpha=a;
+    ctx.font='16px "Trebuchet MS",sans-serif'; const w=ctx.measureText(m.t).width+36;
+    rr(DW/2-w/2,DH-58,w,36,12); ctx.fillStyle=m.kind==='warn'?'rgba(90,40,30,0.8)':m.kind==='season'?'rgba(40,60,90,0.8)':'rgba(22,26,24,0.75)'; ctx.fill();
+    ctx.fillStyle='#fff'; ctx.fillText(m.t,DW/2,DH-40); ctx.globalAlpha=1; }
+  if(G.paused && !G.yearSummary && G.started && !G.ended && !explainHolding()){ ctx.textAlign='center'; ctx.fillStyle='rgba(255,255,255,0.9)'; ctx.font='bold 22px Georgia, serif'; ctx.fillText('Paused',DW/2,110); }
+}
+const BOOK_COVER=new Image(); BOOK_COVER.src='data:image/jpeg;base64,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';
+function drawTitle(){
+  // opening screen with the cover of the novel "The Luckiest Dog on the Porch"
+  ctx.fillStyle='rgba(6,10,14,0.45)'; ctx.fillRect(-400,-400,DW+800,DH+800);
+  const w=900,h=850,x=(DW-w)/2,y=(DH-h)/2; panel(x,y,w,h,22,0.88);
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle='#ffe9b0'; ctx.font='bold 58px Georgia, serif'; ctx.fillText('Operate a ZOX Farm',DW/2,y+62);
+  const cs=470, cx=DW/2-cs/2, cy=y+112;
+  ctx.save(); ctx.shadowColor='rgba(0,0,0,0.55)'; ctx.shadowBlur=22; ctx.shadowOffsetY=6;
+  ctx.fillStyle='#1a1a1a'; ctx.fillRect(cx,cy,cs,cs); ctx.restore();
+  if(BOOK_COVER.complete && BOOK_COVER.naturalWidth){ ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality='high'; ctx.drawImage(BOOK_COVER,cx,cy,cs,cs); }
+  ctx.strokeStyle='rgba(255,240,210,0.55)'; ctx.lineWidth=3; ctx.strokeRect(cx,cy,cs,cs);
+  ctx.fillStyle='#fff'; ctx.font='27px Georgia, serif';
+  ctx.fillText('Farm a plot of land the way ZOX farmed in the novel',DW/2,cy+cs+52);
+  ctx.fillStyle='#ffe9b0'; ctx.font='italic bold 30px Georgia, serif';
+  ctx.fillText('"The Luckiest Dog on the Porch".',DW/2,cy+cs+94);
+  const pulse=0.7+0.3*Math.sin(animT*3);
+  rr(DW/2-130,y+h-78,260,52,26); ctx.fillStyle='rgba(230,190,90,'+pulse+')'; ctx.fill();
+  ctx.fillStyle='#2a2008'; ctx.font='bold 24px "Trebuchet MS",sans-serif'; ctx.fillText('Start',DW/2,y+h-52);
+  ctx.fillStyle='rgba(255,255,255,0.8)'; ctx.font='16px "Trebuchet MS",sans-serif'; ctx.fillText('Click to continue',DW/2,y+h-14);
+}
+function finalScore(){
+  const soil=avg(p=>p.soil); let cover=0; for(const p of G.plots) if(p.residue>15||(p.crop&&p.crop.g>0.3))cover++;
+  const flock=G.animals.length? G.animals.reduce((s,a)=>s+a.happy,0)/G.animals.length:0;
+  const score=Math.round(soil*4 + cover/G.plots.length*150 + G.stats.harvests*6 + G.stats.powerSold*0.8 + flock*1.5 + G.money*0.1 + G.carbon*10 - G.stats.tilled*25);
+  return {score,soil,cover:cover/G.plots.length*100,flock};
+}
+function drawEnd(){
+  ctx.fillStyle='rgba(6,10,14,0.55)'; ctx.fillRect(-400,-400,DW+800,DH+800);
+  const r=finalScore(); const w=900,h=770,x=(DW-w)/2,y=(DH-h)/2; panel(x,y,w,h,22,0.82);
+  ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillStyle='#ffe9b0'; ctx.font='bold 42px Georgia, serif'; ctx.fillText('Two years on the land',DW/2,y+46);
+  const grade= r.score>900?'Regenerative master': r.score>650?'Thriving steward': r.score>420?'Good keeper':'Still learning the soil';
+  ctx.fillStyle='#cfe8a0'; ctx.font='italic 24px Georgia, serif'; ctx.fillText(grade+'   ·   Score '+r.score,DW/2,y+88);
+  drawCompareTable(yearReport('Year 2'), x+20, y+126, w-40);
+  ctx.fillStyle='#fff'; ctx.font='18px "Trebuchet MS",sans-serif'; ctx.textAlign='center';
+  const L=['Harvests: '+G.stats.harvests+'    Solar power sold: '+Math.round(G.stats.powerSold)+' kWh    Residue eaten by animals: '+Math.round(G.stats.grazedTotal),
+           'Carbon credit income: $'+Math.round(G.carbonMoney)];
+  L.forEach((l,k)=>ctx.fillText(l,DW/2,y+640+k*28));
+  ctx.fillStyle='#ffe9b0'; ctx.font='16px "Trebuchet MS",sans-serif'; ctx.fillText('Click to farm again',DW/2,y+h-26);
+}
+function drawHelp(){}
+
+// ============================================================
+// MAIN LOOP
+// ============================================================
+let animT=0;
+reset();
+let last=performance.now();
+function frame(now){
+  let dt=Math.min(0.05,(now-last)/1000); last=now;
+  animT+=dt;
+  if(G.started && !G.ended) updateExplain(dt);
+  if(G.started && !G.paused && !G.ended && !explainHolding()){ const sdt=dt*G.speed; sim(sdt); updateParticles(sdt); }
+  else if(!G.started){ // idle time on title
+    G.time=G.time+dt/DAY_LEN*0.25; if(G.time>0.62)G.time=0.36; }
+  try{ render(dt); }catch(e){ if(!window.__e){window.__e=1; document.getElementById('err').textContent+=e.stack+'\n';} }
+  requestAnimationFrame(frame);
+}
+function render(dt){
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  ctx.fillStyle='#0b0f14'; ctx.fillRect(0,0,VW,VH);
+  ctx.setTransform(DPR*S,0,0,DPR*S,DPR*OX,DPR*OY);
+  const t=G.time;
+  drawSky(t);
+  drawLandscape(t);
+  drawFieldBase(t);
+  // plots in painter order
+  const order=[...G.plots].sort((a,b)=>(a.i+a.j)-(b.i+b.j));
+  for(const p of order) drawPlot(p,t);
+  for(const p of order) drawPanelShadow(p,t);
+  // depth-sorted objects: crops, panels, animals
+  const objs=[];
+  for(const p of G.plots){ if(p.crop) objs.push({d:p.i+p.j+1.0, f:()=>drawCrop(p,t)}); if(p.panel) objs.push({d:p.i+p.j+1.75, f:()=>drawPanel(p,t)}); }
+  for(const a of G.animals) objs.push({d:a.x+a.y, f:()=>drawAnimal(a,t)});
+  objs.sort((a,b)=>a.d-b.d); for(const o of objs) o.f();
+  // fence around farm front
+  drawFence(t);
+  drawWeather(dt);
+  drawParticles();
+  drawAmbient(dt,t);
+  drawLightOverlay(t);
+  if(!(G.started && G.plantingDay && !G.ended)) drawUI();
+  if(!G.started) drawTitle();
+  if(G.started && !G.ended && !G.plantingDay && !G.yearSummary) drawCompareLive();
+  if(G.started && !G.ended && G.plantingDay) drawSetup();
+  if(G.ended) drawEnd();
+  drawYearSummary();
+  drawExplain();
+}
+function drawFence(t){
+  const nf=0.45+0.55*daylight(t);
+  const pts=[]; const a=iso(-0.5,ROWS+0.5), b=iso(COLS+0.5,ROWS+0.5);
+  ctx.strokeStyle=rgba(shade(hex2rgb('#8a6a44'),nf)); ctx.lineWidth=3;
+  const n=14; const posts=[];
+  for(let k=0;k<=n;k++){ const f=k/n; posts.push({x:lerp(a.x,b.x,f), y:lerp(a.y,b.y,f)}); }
+  for(const h of [14,26]){ ctx.beginPath(); posts.forEach((p,k)=>k?ctx.lineTo(p.x,p.y-h):ctx.moveTo(p.x,p.y-h)); ctx.stroke(); }
+  ctx.lineWidth=5; for(const p of posts){ ctx.beginPath(); ctx.moveTo(p.x,p.y+2); ctx.lineTo(p.x,p.y-32); ctx.stroke(); }
+}
+// debug hook for screenshots
+window.GAME={ get G(){return G;}, reset, start(){G.started=true;}, CROPS, iso, shares:()=>mixShares(), sliderHits:()=>sliderHits, SHEET, SLIDE,
+  demo(opts={}){
+    reset(); G.started=true;
+    const plant=(i,j,type,g,dead)=>{const p=plotAt(i,j); p.crop={type,g,health:dead?0.3:0.95,dead:!!dead,age:1}; p.residue=Math.max(p.residue,20);};
+    for(let j=0;j<ROWS;j++)for(let i=0;i<COLS;i++){const p=plotAt(i,j); p.soil=55+hash(i,j)*30; p.residue=20+hash(j,i)*50;}
+    for(let i=0;i<COLS;i++){ plant(i,1,'wheat',0.6+hash(i,3)*0.45); plant(i,3,'corn',0.5+hash(i,5)*0.5); if(i%2===0) plant(i,5,'kale',0.7+hash(i,7)*0.3); else plant(i,5,'clover',0.9); plant(i,6,'beans',0.4+hash(i,9)*0.6); }
+    for(let i=1;i<COLS;i+=2){ plotAt(i,2).panel=true; plotAt(i,4).panel=true; }
+    for(let i=0;i<COLS;i+=3){ const p=plotAt(i,0); p.residue=80; p.crop={type:'wheat',g:1,health:0.2,dead:true,age:3}; }
+    for(let i=2;i<COLS;i+=4){ plotAt(i,7).residue=75; }
+    plotAt(10,7).tilled=0.9; plotAt(10,7).soil=22; plotAt(10,7).residue=3;
+    const add=(type,i,j,st)=>{G.animals.push({type,x:i+0.5,y:j+0.5,tx:i+0.5,ty:j+0.5,dir:hash(i,j)<0.5?1:-1,ph:hash(i,j)*6,state:st||'eat',timer:99,hunger:30,happy:85,produce:0,eatT:0,bob:0});};
+    add('chicken',0,0); add('chicken',3,0,'walk'); add('chicken',6,0); add('sheep',9,0); add('sheep',2,7); add('chicken',6,7,'idle'); add('sheep',5,4,'walk'); add('chicken',8,2,'idle');
+    G.money=640; G.time=opts.time!==undefined?opts.time:0.36; if(opts.season!==undefined)G.season=opts.season; if(opts.weather) {G.weather=opts.weather; G.weatherT=999; G.rain=1;}
+    G.msg=[]; say('Hens and sheep are grazing the dead wheat on the back row.');
+  }
+};
+reset(); G.started=false; G.msg=[];
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
