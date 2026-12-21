@@ -1798,36 +1798,57 @@ function finalScore(){
   const score=Math.round(soil*4 + cover/G.plots.length*150 + G.stats.harvests*6 + G.stats.powerSold*0.8 + flock*1.5 + G.money*0.1 + G.carbon*10 - G.stats.tilled*25);
   return {score,soil,cover:cover/G.plots.length*100,flock};
 }
+// End-card book description, drawn from the novel and from Robert Bryce's own account of it.
+const BOOK_END_HEAD='The novel behind this farm';
+const BOOK_END_PARAS=[
+  'The Luckiest Dog on the Porch is a novel about Jake Westbrook, a fictional fellow who grows up in 1950s Detroit. The story follows him through music and theater, aviation and flight, Air Force service and war, architecture, and entrepreneurship.',
+  'Margaret inspires a vision of sustainable living, and Jake builds ZOX eco-villages, starting in New York and later in Michigan and Ithaca. ZOX buys farmland in Ohio, Pennsylvania, southern Michigan, and New Jersey and invites the farmers to stay. Those farms practice regenerative agriculture, with no-till, cover crops, diverse rotations, and livestock, and they become profitable while rebuilding the soil.',
+  'The story continues into a third-party presidential campaign built on sustainability and ends on election eve. Its central proposition is that luck is what happens when preparation meets opportunity, although being surrounded by clever people willing to turn ridiculous ideas into reality improves the odds. It is, in essence, a story about the extraordinary things that can happen to an ordinary fellow who doesn\'t quite understand when he\'s supposed to quit.'
+];
+const END_BOOK_BTN={w:640,h:52,x:(DW-640)/2,y:748};
 function drawEndWhy(){
   ctx.fillStyle='rgba(6,10,14,0.62)'; ctx.fillRect(-400,-400,DW+800,DH+800);
-  const w=1240,h=800,x=(DW-w)/2,y=(DH-h)/2; panel(x,y,w,h,22,0.9);
+  const w=1480,h=868,x=(DW-w)/2,y=(DH-h)/2; panel(x,y,w,h,22,0.9);
   ctx.textAlign='center'; ctx.textBaseline='middle';
-  ctx.fillStyle='#ffe9b0'; ctx.font='bold 52px Georgia, serif'; ctx.fillText('Why farm the regenerative way?',DW/2,y+70);
+  ctx.fillStyle='#ffe9b0'; ctx.font='bold 44px Georgia, serif'; ctx.fillText('Why farm the regenerative way?',DW/2,y+46);
   const zox=Math.floor(G.money), std=Math.floor(G.std.money), diff=zox-std;
   // the game's own final comparison
-  const bw=500, bh=150, gap=40, bx=DW/2-bw-gap/2, by=y+120;
+  const bw=500, bh=112, gap=40, bx=DW/2-bw-gap/2, by=y+78;
   const box=(x0,title,val,col)=>{ rr(x0,by,bw,bh,18); ctx.fillStyle='rgba(255,255,255,0.07)'; ctx.fill();
-    ctx.fillStyle=col; ctx.font='bold 30px "Trebuchet MS",sans-serif'; ctx.fillText(title,x0+bw/2,by+42);
-    ctx.font='bold 62px Georgia, serif'; ctx.fillText(moneyText(val),x0+bw/2,by+104); };
+    ctx.fillStyle=col; ctx.font='bold 26px "Trebuchet MS",sans-serif'; ctx.fillText(title,x0+bw/2,by+32);
+    ctx.font='bold 50px Georgia, serif'; ctx.fillText(moneyText(val),x0+bw/2,by+78); };
   box(bx,'Your ZOX farm',zox,'#cfe8a0');
   box(bx+bw+gap,'Standard farm',std,'#e6c98a');
-  ctx.fillStyle='#fff'; ctx.font='30px "Trebuchet MS",sans-serif';
+  ctx.fillStyle='#fff'; ctx.font='26px "Trebuchet MS",sans-serif';
   let cmp;
   if(diff>0) cmp='After two years, the ZOX farm has '+moneyText(diff)+' more than the standard farm.';
   else if(diff<0) cmp='After two years, the ZOX farm has '+moneyText(-diff)+' less than the standard farm.';
   else cmp='After two years, both farms have the same money.';
-  ctx.fillText(cmp,DW/2,by+bh+48);
-  ctx.fillStyle='rgba(255,255,255,0.7)'; ctx.font='18px "Trebuchet MS",sans-serif';
-  ctx.fillText('Money at the end of the two years, from this game.',DW/2,by+bh+84);
+  ctx.fillText(cmp,DW/2,by+bh+32);
+  ctx.fillStyle='rgba(255,255,255,0.7)'; ctx.font='16px "Trebuchet MS",sans-serif';
+  ctx.fillText('Money at the end of the two years, from this game.',DW/2,by+bh+56);
   ctx.strokeStyle='rgba(255,240,210,0.3)'; ctx.lineWidth=2;
-  ctx.beginPath(); ctx.moveTo(x+120,y+440); ctx.lineTo(x+w-120,y+440); ctx.stroke();
-  ctx.fillStyle='#fff'; ctx.font='32px Georgia, serif';
+  ctx.beginPath(); ctx.moveTo(x+90,y+278); ctx.lineTo(x+w-90,y+278); ctx.stroke();
+  ctx.fillStyle='#fff'; ctx.font='26px Georgia, serif';
   const msg=['Regenerative farming heals the earth, sequesters carbon, and provides',
              'fruits and vegetables up to six times more nutritious than traditional farming.'];
-  msg.forEach((l,k)=>ctx.fillText(l,DW/2,y+500+k*46));
-  ctx.fillStyle='#ffe27a'; ctx.font='bold 46px Georgia, serif';
-  ctx.fillText("AND THAT'S WHY WE EAT FOOD\u2026 for the nutrition!",DW/2,y+640);
-  ctx.fillStyle='#ffe9b0'; ctx.font='22px "Trebuchet MS",sans-serif'; ctx.fillText('Click to farm again',DW/2,y+h-40);
+  msg.forEach((l,k)=>ctx.fillText(l,DW/2,y+308+k*32));
+  ctx.fillStyle='#ffe27a'; ctx.font='bold 36px Georgia, serif';
+  ctx.fillText("AND THAT'S WHY WE EAT FOOD\u2026 for the nutrition!",DW/2,y+372);
+  ctx.fillStyle='#ffe9b0'; ctx.font='bold 24px Georgia, serif';
+  ctx.fillText(BOOK_END_HEAD,DW/2,y+410);
+  ctx.fillStyle='#fff'; ctx.font='24px "Trebuchet MS",sans-serif';
+  const descLh=29, paraGap=10, descMaxW=w-150;
+  let descY=y+444;
+  for(const para of BOOK_END_PARAS){
+    const lines=wrapText(para, descMaxW);
+    lines.forEach((l,k)=>ctx.fillText(l,DW/2,descY+k*descLh));
+    descY+=lines.length*descLh+paraGap;
+  }
+  const descBottom=descY-paraGap+6;
+  const againY=y+h-28;
+  END_BOOK_BTN.y=Math.min(againY-END_BOOK_BTN.h-34, descBottom+16);
+  ctx.fillStyle='#ffe9b0'; ctx.font='22px "Trebuchet MS",sans-serif'; ctx.fillText('Click to farm again',DW/2,againY);
 }
 function drawEnd(){
   if(G.endWhy){ drawEndWhy(); return; }
@@ -1904,8 +1925,8 @@ for(const ev of ['click','mousedown','mouseup','pointerdown','pointerup','touchs
 function syncBookLink(){
   const show=!!(G.started && G.ended && G.endWhy);
   if(!show){ if(bookLink.style.display!=='none') bookLink.style.display='none'; return; }
-  // design rect: centered, between the yellow closing line (ends ~y 712) and "Click to farm again" (~y 800)
-  const bw=640, bh=56, bx=(DW-bw)/2, by=726;
+  // design rect follows the end-card layout, below the book description and above "Click to farm again"
+  const bw=END_BOOK_BTN.w, bh=END_BOOK_BTN.h, bx=END_BOOK_BTN.x, by=END_BOOK_BTN.y;
   bookLink.style.display='flex';
   bookLink.style.left=(OX+bx*S)+'px';
   bookLink.style.top=(OY+by*S)+'px';
